@@ -41,7 +41,11 @@ def _meta_from_track(track: TrackItem) -> TrackMeta:
 
 def scan_directory(root: Path | str, config: AppConfig | None = None) -> list[FolderGroup]:
     """Рекурсивно находит аудиофайлы и читает их теги и длительность."""
-    base = Path(root)
+    base = Path(root).expanduser()
+    if not base.is_absolute():
+        base = (Path.cwd() / base).resolve()
+    else:
+        base = base.resolve()
     if not base.is_dir():
         return []
 

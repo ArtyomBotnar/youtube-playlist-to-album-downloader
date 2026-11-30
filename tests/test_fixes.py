@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import wave
@@ -249,3 +250,20 @@ def test_tiles_refresh_even_when_download_fails(
 
     assert len(window.track_panel.cards) == 1
     assert "Existing - File" in next(iter(window.track_panel.cards.values())).title_label.text()
+
+
+def test_scan_directory_handles_relative_output_dir(tmp_path: Path, silent_mp3: Path) -> None:
+    output = tmp_path / "CD_Music"
+    output.mkdir()
+    shutil.copy2(silent_mp3, output / "01 - A - One.mp3")
+
+    old_cwd = Path.cwd()
+    try:
+        os.chdir(tmp_path)
+        groups = scan_directory(Path("CD_Music"), AppConfig(output_dir=Path("CD_Music")))
+    finally:
+        os.chdir(old_cwd)
+
+    assert len(groups) == 1
+    assert len(groups[0].tracks) == 1
+    assert groups[0].tracks[0].file_path.name == "01 - A - One.mp3"
