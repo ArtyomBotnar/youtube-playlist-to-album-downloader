@@ -14,7 +14,7 @@ from core.downloader import (
     DownloadResult,
     YtDlpDownloader,
 )
-from core.file_manager import scan_directory
+from core.file_manager import scan_directory, target_path
 from core.metadata import MetadataEnricher, detect_ollama
 from core.models import AppConfig, ExportFormat, TrackItem
 from core.organizer import DiscPlan, generate_cue_files, generate_playlists
@@ -100,17 +100,32 @@ class DownloadWorker(QThread):
         )
         self.generate_cue = generate_cue
         self._cancel_event = threading.Event()
+        # Показываем в прогрессе финальное имя файла, а не техническое
+        # имя временного .webm, которое сообщает yt-dlp.
+        extension = "mp3" if self.export_format is ExportFormat.MP3 else "wav"
+        self._final_names: dict[str, str] = {
+            track.id: target_path(
+                track, self._folder_for(plan), self.config, extension=extension
+            ).name
+            for plan in self.plans
+            for track in plan.tracks
+        }
 
     def cancel(self) -> None:
         self._cancel_event.set()
 
     def _emit_progress(self, progress: DownloadProgress) -> None:
+        final_name = self._final_names.get(progress.track_id)
+        if final_name:
+            progress.message = final_name
         self.progress.emit(progress)
 
     def _handle_result(self, result: DownloadResult, folder: Path) -> None:
         if result.path is None or not result.path.exists():
             return
         track = self.enricher.finalize(result, folder, self.config)
+        if track.file_path is not None:
+            self._final_names[track.id] = track.file_path.name
         try:
             relative = folder.relative_to(self.output_dir)
         except ValueError:

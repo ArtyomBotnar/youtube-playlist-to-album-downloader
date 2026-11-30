@@ -12,6 +12,7 @@ from .metadata import (
     build_filename,
     read_id3_tags,
     sanitize_filename,
+    split_title,
     write_id3_tags,
 )
 from .models import AppConfig, ExportFormat, FolderGroup, TrackItem, TrackStatus
@@ -131,14 +132,30 @@ def target_path(
     target_dir: Path | str,
     config: AppConfig,
     index: int | None = None,
+    extension: str | None = None,
 ) -> Path:
-    extension = (
-        track.file_path.suffix.lstrip(".").lower() if track.file_path else "mp3"
+    number = index if index is not None else track.index
+    if extension is None:
+        extension = (
+            track.file_path.suffix.lstrip(".").lower()
+            if track.file_path
+            else ("wav" if config.export_format is ExportFormat.AUDIOCD else "mp3")
+        )
+    artist = track.artist or track.channel
+    title = track.title
+    if not title and track.raw_title:
+        artist, title = split_title(track.raw_title, artist or "")
+    meta = TrackMeta(
+        artist=artist or "Unknown Artist",
+        title=title or f"Track {number}",
+        album=track.album,
+        year=track.year,
+        genre=track.genre,
     )
     name = build_filename(
         track=track,
-        meta=_meta_from_track(track),
-        index=index if index is not None else track.index,
+        meta=meta,
+        index=number,
         template=config.filename_template,
         separator=config.separator,
         extension=extension,

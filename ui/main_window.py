@@ -570,6 +570,8 @@ class MainWindow(QMainWindow):
         self._set_busy(False, "Ошибка")
         self._log(f"Ошибка: {message}")
         QMessageBox.warning(self, "Ошибка", message)
+        # Даже при ошибке часть треков могла быть уже сохранена — обновляем плитки.
+        self._scan_output_dir()
 
     def _worker_finished(self, worker: object) -> None:
         if self._active_worker is worker:

@@ -104,11 +104,13 @@ def test_download_track_wav_options(
     result = downloader.download_track(
         sample_track, tmp_path / "out", ExportFormat.AUDIOCD
     )
-    postprocessor = fake_ydl_factory.calls[0].options["postprocessors"][0]
+    options = fake_ydl_factory.calls[0].options
+    postprocessor = options["postprocessors"][0]
     assert postprocessor["preferredcodec"] == "wav"
-    assert postprocessor["postprocessor_args"] == [
-        "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"
-    ]
+    assert "postprocessor_args" not in postprocessor
+    assert options["postprocessor_args"] == {
+        "extractaudio+ffmpeg": ["-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"]
+    }
     assert result.path is not None and result.path.suffix == ".wav"
 
 

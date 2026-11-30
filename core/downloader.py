@@ -65,6 +65,7 @@ class DownloadProgress:
     downloaded_bytes: int = 0
     total_bytes: int = 0
     message: str = ""
+    track_id: str = ""
 
 
 ProgressCallback = Callable[[DownloadProgress], None]
@@ -250,18 +251,12 @@ class YtDlpDownloader:
                 }
             ]
         else:
+            # `postprocessor_args` — опция верхнего уровня yt-dlp, а не поле
+            # отдельного постпроцессора (иначе FFmpegExtractAudioPP падает).
             postprocessors = [
                 {
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": "wav",
-                    "postprocessor_args": [
-                        "-acodec",
-                        "pcm_s16le",
-                        "-ar",
-                        "44100",
-                        "-ac",
-                        "2",
-                    ],
                 }
             ]
 
@@ -284,17 +279,29 @@ class YtDlpDownloader:
                     downloaded_bytes=downloaded,
                     total_bytes=total,
                     message=str(payload.get("filename") or track.raw_title),
+                    track_id=track.id,
                 )
             )
 
-        options = self._make_options(
-            {
-                "format": "bestaudio/best",
-                "outtmpl": str(target_dir / f"{stem}.%(ext)s"),
-                "postprocessors": postprocessors,
-                "progress_hooks": [progress_hook],
+        extra: dict[str, Any] = {
+            "format": "bestaudio/best",
+            "outtmpl": str(target_dir / f"{stem}.%(ext)s"),
+            "postprocessors": postprocessors,
+            "progress_hooks": [progress_hook],
+        }
+        if export_format is ExportFormat.AUDIOCD:
+            # Red Book: PCM 16-bit / 44.1 kHz / stereo.
+            extra["postprocessor_args"] = {
+                "extractaudio+ffmpeg": [
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                ]
             }
-        )
+        options = self._make_options(extra)
 
         with self._ydl_factory(options) as ydl:
             info = ydl.extract_info(track.url, download=True) or {}
