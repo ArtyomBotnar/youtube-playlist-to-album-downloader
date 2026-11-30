@@ -27,7 +27,7 @@ def default_template() -> list[FilenameBlock]:
     ]
 
 
-def test_default_preview_and_index_warning(qapp) -> None:
+def test_default_preview_and_index_warning(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     builder = NameBuilder(default_template(), " - ")
     assert (
         builder.preview_label.text()
@@ -35,6 +35,7 @@ def test_default_preview_and_index_warning(qapp) -> None:
     )
     assert builder.warning_label.isHidden()
 
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes)
     builder._remove_block(0)
     assert not builder.warning_label.isHidden()
     assert builder.preview_label.text().startswith("Bobby Caldwell")
@@ -62,6 +63,22 @@ def test_guardrails(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     builder._remove_block(1)
     assert [block.kind for block in builder.blocks] == [FilenameBlockKind.INDEX]
 
+    index_builder = NameBuilder(
+        [FilenameBlock(FilenameBlockKind.INDEX), FilenameBlock(FilenameBlockKind.TITLE)],
+        " - ",
+    )
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.No
+    )
+    index_builder._remove_block(0)
+    assert len(index_builder.blocks) == 2
+
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes
+    )
+    index_builder._remove_block(0)
+    assert [block.kind for block in index_builder.blocks] == [FilenameBlockKind.TITLE]
+
 
 def test_move_buttons_and_add_block(qapp) -> None:
     builder = NameBuilder(default_template(), " - ")
@@ -80,6 +97,15 @@ def test_move_buttons_and_add_block(qapp) -> None:
     builder._add_block(FilenameBlockKind.ALBUM)
     assert len(builder.blocks) == 4
     assert [block.kind for block in builder.blocks][-1] is FilenameBlockKind.ALBUM
+
+    builder._add_block(FilenameBlockKind.INDEX)
+    builder._add_block(FilenameBlockKind.ARTIST)
+    builder._add_block(FilenameBlockKind.TITLE)
+    assert [b.kind for b in builder.blocks[-3:]] == [
+        FilenameBlockKind.INDEX,
+        FilenameBlockKind.ARTIST,
+        FilenameBlockKind.TITLE,
+    ]
 
 
 def test_separator_and_extension_preview(qapp) -> None:
@@ -115,6 +141,9 @@ def test_main_window_persists_name_template(
 ) -> None:
     monkeypatch.setattr(
         "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes
     )
     config_path = tmp_path / "config.json"
     window = MainWindow(AppConfig(), config_path=config_path)

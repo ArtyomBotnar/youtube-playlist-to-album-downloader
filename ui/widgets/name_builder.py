@@ -147,7 +147,8 @@ class NameBuilder(QWidget):
 
         self.preview_label = QLabel()
         self.warning_label = QLabel(
-            "⚠ Без блока «Номер» возможен конфликт одинаковых имён файлов"
+            "⚠ Без блока «Номер» возможны конфликты одинаковых имён файлов и пропадёт "
+            "возможность произвольной сортировки"
         )
         self.warning_label.setStyleSheet("color: #b00020; font-weight: bold;")
         self.warning_label.hide()
@@ -230,6 +231,18 @@ class NameBuilder(QWidget):
         if len(self.blocks) <= 1:
             return
         block = self.blocks[index]
+        if block.kind is FilenameBlockKind.INDEX:
+            answer = QMessageBox.question(
+                self,
+                "Удалить блок «Номер»?",
+                "Без номера возможны конфликты одинаковых имён файлов, а также "
+                "пропадёт возможность произвольной сортировки (перемещение и Swap). "
+                "Продолжить?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         if block.kind is FilenameBlockKind.TITLE:
             answer = QMessageBox.question(
                 self,
@@ -248,6 +261,9 @@ class NameBuilder(QWidget):
     def _open_add_menu(self) -> None:
         menu = QMenu(self)
         for kind in (
+            FilenameBlockKind.INDEX,
+            FilenameBlockKind.ARTIST,
+            FilenameBlockKind.TITLE,
             FilenameBlockKind.ALBUM,
             FilenameBlockKind.YEAR,
             FilenameBlockKind.GENRE,
