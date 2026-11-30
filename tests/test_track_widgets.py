@@ -46,28 +46,41 @@ def test_folder_header_shows_fill_and_overflow(qapp) -> None:
 def test_track_card_editor_modes_and_signals(qapp) -> None:
     track = make_track(1)
     card = TrackCard(track, QMediaPlayer())
-    assert card.mode_button.text() == "File name"
-    assert card.editor_stack.currentIndex() == 0
-    assert card.index_label.text() == "[01]"
+    card.show()
+    qapp.processEvents()
+    assert card.swap_button.text() == "Поменять местами"
     assert "03:05" in card.duration_label.text()
+    assert "[01]" in card.duration_label.text()
+    assert card.file_label.isVisible()
+    assert not card.file_edit.isVisible()
+    assert card.artist_edit.isReadOnly()
+    assert card.song_edit.isReadOnly()
 
-    card.mode_button.click()
-    assert card.mode_button.text() == "Tag"
-    assert card.editor_stack.currentIndex() == 1
+    card.file_edit_btn.click()
+    qapp.processEvents()
+    assert card.file_edit.isVisible()
+    assert not card.file_label.isVisible()
+    names: list[str] = []
+    card.filename_requested.connect(lambda item, name: names.append(name))
+    card.file_edit.setText("renamed.mp3")
+    card.file_edit.editingFinished.emit()
+    qapp.processEvents()
+    assert names == ["renamed.mp3"]
+    assert not card.file_edit.isVisible()
 
+    card.tags_edit_btn.click()
+    qapp.processEvents()
+    assert not card.artist_edit.isReadOnly()
     tags: list[tuple[TrackItem, str, str]] = []
     card.tags_requested.connect(
         lambda item, artist, title: tags.append((item, artist, title))
     )
     card.artist_edit.setText("Новый")
-    card.artist_edit.editingFinished.emit()
-    assert tags == [(track, "Новый", "Song 1")]
-
-    names: list[str] = []
-    card.filename_requested.connect(lambda item, name: names.append(name))
-    card.file_edit.setText("renamed.mp3")
-    card.file_edit.editingFinished.emit()
-    assert names == ["renamed.mp3"]
+    card.song_edit.setText("Трек")
+    card.tags_edit_btn.click()  # Сохранить
+    qapp.processEvents()
+    assert tags == [(track, "Новый", "Трек")]
+    assert card.artist_edit.isReadOnly()
 
 
 def test_track_panel_rebuild_and_drop_signal(qapp) -> None:

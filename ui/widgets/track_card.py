@@ -9,16 +9,13 @@ from PySide6.QtGui import QDrag
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSlider,
-    QStackedWidget,
     QVBoxLayout,
-    QWidget,
 )
 
 from core.models import TrackItem
@@ -27,7 +24,7 @@ TRACK_MIME = "application/x-yt-track-id"
 
 
 class TrackCard(QFrame):
-    """Одна строка списка с общим плеером и инлайн-редактором."""
+    """Компактная плитка трека: две строки, плеер, редакторы, Swap, Delete, DnD."""
 
     swap_requested = Signal(object)
     delete_requested = Signal(object)
@@ -47,25 +44,31 @@ class TrackCard(QFrame):
         self.setFrameShape(QFrame.StyledPanel)
         self.setAcceptDrops(True)
         self._drag_start = None
-        self._editor_mode = "tag"
         self._updating = False
 
         self.play_button = QPushButton("▶")
-        self.play_button.setMaximumWidth(28)
+        self.play_button.setFixedWidth(30)
         self.play_button.clicked.connect(self._toggle_play)
 
         self.seek_slider = QSlider(Qt.Orientation.Horizontal)
         self.seek_slider.setRange(0, 100)
         self.seek_slider.setEnabled(False)
         self.seek_slider.sliderMoved.connect(self._seek)
+        self.seek_slider.setMinimumWidth(140)
 
-        self.index_label = QLabel()
-        self.title_label = QLabel()
         self.duration_label = QLabel()
+        self.duration_label.setMinimumWidth(84)
 
-        self.mode_button = QPushButton("File name")
-        self.mode_button.clicked.connect(self._toggle_mode)
-        self.swap_button = QPushButton("⇅ Swap")
+        self.file_label = QLabel()
+        self.file_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.file_edit = QLineEdit()
+        self.file_edit.hide()
+        self.file_edit.editingFinished.connect(self._commit_filename)
+        self.file_edit_btn = QPushButton("Редактировать")
+        self.file_edit_btn.setCheckable(True)
+        self.file_edit_btn.clicked.connect(self._toggle_file_edit)
+
+        self.swap_button = QPushButton("Поменять местами")
         self.swap_button.setCheckable(True)
         self.swap_button.clicked.connect(lambda: self.swap_requested.emit(self.track))
         self.delete_button = QPushButton("Удалить")
@@ -75,39 +78,43 @@ class TrackCard(QFrame):
 
         self.artist_edit = QLineEdit()
         self.song_edit = QLineEdit()
-        self.file_edit = QLineEdit()
+        self.artist_edit.setPlaceholderText("Исполнитель")
+        self.song_edit.setPlaceholderText("Название трека")
+        self.artist_edit.setReadOnly(True)
+        self.song_edit.setReadOnly(True)
         self.artist_edit.editingFinished.connect(self._commit_tags)
         self.song_edit.editingFinished.connect(self._commit_tags)
-        self.file_edit.editingFinished.connect(self._commit_filename)
+        self.tags_edit_btn = QPushButton("Редактировать")
+        self.tags_edit_btn.setCheckable(True)
+        self.tags_edit_btn.clicked.connect(self._toggle_tags_edit)
 
-        tag_editor = QWidget()
-        tag_form = QFormLayout(tag_editor)
-        tag_form.setContentsMargins(0, 0, 0, 0)
-        tag_form.addRow("Исп:", self.artist_edit)
-        tag_form.addRow("Назв:", self.song_edit)
-
-        self.editor_stack = QStackedWidget()
-        self.editor_stack.addWidget(tag_editor)
-        self.editor_stack.addWidget(self.file_edit)
+        # Совместимость со старым API тестов/кода.
+        self.title_label = self.file_label
 
         top = QHBoxLayout()
+        top.setSpacing(6)
         top.addWidget(self.play_button)
-        top.addWidget(self.seek_slider)
-        top.addWidget(self.index_label)
-        top.addWidget(self.title_label, stretch=1)
+        top.addWidget(self.seek_slider, 1)
         top.addWidget(self.duration_label)
+        top.addWidget(self.file_label, 2)
+        top.addWidget(self.file_edit, 2)
+        top.addWidget(self.file_edit_btn)
+        top.addWidget(self.swap_button)
+        top.addWidget(self.delete_button)
 
-        actions = QHBoxLayout()
-        actions.addWidget(self.mode_button)
-        actions.addWidget(self.swap_button)
-        actions.addWidget(self.delete_button)
-        actions.addStretch(1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(6)
+        bottom.addWidget(QLabel("Исполнитель:"))
+        bottom.addWidget(self.artist_edit, 1)
+        bottom.addWidget(QLabel("Название:"))
+        bottom.addWidget(self.song_edit, 1)
+        bottom.addWidget(self.tags_edit_btn)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 4, 6, 4)
+        root.setSpacing(4)
         root.addLayout(top)
-        root.addWidget(self.editor_stack)
-        root.addLayout(actions)
+        root.addLayout(bottom)
 
         self.player.positionChanged.connect(self._on_position)
         self.player.durationChanged.connect(self._on_duration)
@@ -119,14 +126,19 @@ class TrackCard(QFrame):
 
     def refresh(self) -> None:
         track = self.track
-        self.index_label.setText(f"[{track.index:02d}]")
-        self.title_label.setText(track.display_name)
         seconds = track.duration_sec
-        self.duration_label.setText(f"{seconds // 60:02d}:{seconds % 60:02d}")
+        self.duration_label.setText(
+            f"[{track.index:02d}] {seconds // 60:02d}:{seconds % 60:02d}"
+        )
+        file_name = track.file_path.name if track.file_path else track.display_name
+        self.file_label.setText(file_name)
+        self.file_label.setToolTip(file_name)
         with _blocked(self.artist_edit, self.song_edit, self.file_edit):
             self.artist_edit.setText(track.artist or track.channel)
             self.song_edit.setText(track.title or track.raw_title)
             self.file_edit.setText(track.file_path.name if track.file_path else "")
+        self._sync_file_editor()
+        self._sync_tag_editor()
 
     def set_swap_active(self, active: bool) -> None:
         self.swap_button.setChecked(active)
@@ -175,15 +187,31 @@ class TrackCard(QFrame):
 
     # ------------------------------------------------------------ editor
 
-    def _toggle_mode(self) -> None:
-        if self._editor_mode == "tag":
-            self._editor_mode = "filename"
-            self.mode_button.setText("Tag")
-            self.editor_stack.setCurrentIndex(1)
-        else:
-            self._editor_mode = "tag"
-            self.mode_button.setText("File name")
-            self.editor_stack.setCurrentIndex(0)
+    def _toggle_file_edit(self, checked: bool) -> None:
+        self._sync_file_editor()
+        if checked:
+            self.file_edit.setFocus()
+            self.file_edit.selectAll()
+
+    def _sync_file_editor(self) -> None:
+        editing = self.file_edit_btn.isChecked()
+        self.file_label.setVisible(not editing)
+        self.file_edit.setVisible(editing)
+        self.file_edit_btn.setText("Сохранить" if editing else "Редактировать")
+
+    def _toggle_tags_edit(self, checked: bool) -> None:
+        if not checked:
+            self._commit_tags()
+        self._sync_tag_editor()
+        if checked:
+            self.artist_edit.setFocus()
+            self.artist_edit.selectAll()
+
+    def _sync_tag_editor(self) -> None:
+        editing = self.tags_edit_btn.isChecked()
+        self.artist_edit.setReadOnly(not editing)
+        self.song_edit.setReadOnly(not editing)
+        self.tags_edit_btn.setText("Сохранить" if editing else "Редактировать")
 
     def _commit_tags(self) -> None:
         artist = self.artist_edit.text().strip()
@@ -192,11 +220,18 @@ class TrackCard(QFrame):
             self.track.title or self.track.raw_title
         ):
             self.tags_requested.emit(self.track, artist, title)
+        if self.tags_edit_btn.isChecked() and not self.artist_edit.hasFocus() and not self.song_edit.hasFocus():
+            self.tags_edit_btn.setChecked(False)
+            self._sync_tag_editor()
 
     def _commit_filename(self) -> None:
+        if not self.file_edit_btn.isChecked():
+            return
         name = self.file_edit.text().strip()
         if self.track.file_path and name != self.track.file_path.name:
             self.filename_requested.emit(self.track, name)
+        self.file_edit_btn.setChecked(False)
+        self._sync_file_editor()
 
     # ---------------------------------------------------------- drag/drop
 
