@@ -18,7 +18,14 @@ from core.file_manager import (
     update_tags,
 )
 from core.metadata import read_id3_tags, write_id3_tags
-from core.models import AppConfig, ExportFormat, FolderGroup, TrackItem
+from core.models import (
+    AppConfig,
+    ExportFormat,
+    FilenameBlock,
+    FilenameBlockKind,
+    FolderGroup,
+    TrackItem,
+)
 
 
 def copy_track(source: Path, target: Path, artist: str, title: str) -> Path:
@@ -104,6 +111,27 @@ def test_swap_tracks_exchanges_files_and_paths(tmp_path: Path, source_mp3: Path)
     assert track_a in groups[1].tracks and track_b in groups[0].tracks
     assert read_id3_tags(track_a.file_path)["title"] == "One"
     assert read_id3_tags(track_b.file_path)["title"] == "Two"
+
+
+def test_renumber_preserves_custom_filename(tmp_path: Path, source_mp3: Path) -> None:
+    copy_track(source_mp3, tmp_path / "01 - A - One.mp3", "A", "One")
+    copy_track(source_mp3, tmp_path / "02 - B - Two.mp3", "B", "Two")
+    copy_track(source_mp3, tmp_path / "03 - C - Three.mp3", "C", "Three")
+    config = AppConfig(output_dir=tmp_path)
+    groups = scan_directory(tmp_path, config)
+    group = groups[0]
+    custom = group.tracks[2]
+    rename_track(custom, "My Custom Name.mp3", config)
+    assert custom.custom_filename
+
+    reorder_group(group, custom, group.tracks[0], config, before=True)
+
+    assert custom.file_path.name == "01 - My Custom Name.mp3"
+    assert [t.file_path.name for t in group.tracks] == [
+        "01 - My Custom Name.mp3",
+        "02 - A - One.mp3",
+        "03 - B - Two.mp3",
+    ]
 
 
 def test_move_track_between_groups_and_overflow(

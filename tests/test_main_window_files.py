@@ -9,7 +9,7 @@ import pytest
 
 from core.file_manager import scan_directory
 from core.metadata import OllamaStatus, read_id3_tags, write_id3_tags
-from core.models import AppConfig, TrackItem
+from core.models import AppConfig, FilenameBlock, FilenameBlockKind, TrackItem
 from ui.main_window import MainWindow  # noqa: E402
 
 
@@ -181,3 +181,28 @@ def test_main_window_move_overflow_dialog(
     assert source in groups[1].tracks
     assert source.file_path.parent == root / "Disc 01"
     assert "ffebee" in window.track_panel.headers["Disc 01"].styleSheet()
+
+
+def test_main_window_blocks_reorder_without_index_first(
+    window: MainWindow, tmp_path: Path, source_mp3: Path
+) -> None:
+    root = tmp_path / "music"
+    copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    copy_track(source_mp3, root / "02 - B - Two.mp3", "B", "Two")
+    groups = scan_directory(root, window.config)
+    window._on_folders_ready(groups)
+    window.config.filename_template = [
+        FilenameBlock(FilenameBlockKind.ARTIST),
+        FilenameBlock(FilenameBlockKind.TITLE),
+    ]
+    first, second = groups[0].tracks
+
+    window._on_swap_requested(first)
+    assert window._swap_source is None
+    assert first.index == 1 and second.index == 2
+
+    window._on_move_requested(second.id, first.id, True)
+    assert [t.file_path.name for t in groups[0].tracks] == [
+        "01 - A - One.mp3",
+        "02 - B - Two.mp3",
+    ]

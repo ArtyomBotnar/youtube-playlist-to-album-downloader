@@ -35,7 +35,14 @@ from core.metadata import (
     TitleParser,
     create_llm_client,
 )
-from core.models import AppConfig, ExportFormat, FolderGroup, SortMode, TrackItem
+from core.models import (
+    AppConfig,
+    ExportFormat,
+    FilenameBlockKind,
+    FolderGroup,
+    SortMode,
+    TrackItem,
+)
 from core.organizer import (
     DiscPlan,
     audio_cd_exceeded,
@@ -669,7 +676,23 @@ class MainWindow(QMainWindow):
         self._log(f"Удалён: {track.display_name}")
         self._after_file_change()
 
+    def _can_reorder_tracks(self) -> bool:
+        template = self.config.filename_template
+        if not template or template[0].kind is not FilenameBlockKind.INDEX:
+            self.status_label.setText(
+                "Перемещение/Swap отключены: добавьте номер первым блоком в шаблоне имён"
+            )
+            self._log(
+                "Перемещение/Swap заблокированы: блок «Номер» должен быть первым в шаблоне имён"
+            )
+            return False
+        return True
+
     def _on_swap_requested(self, track: TrackItem) -> None:
+        if not self._can_reorder_tracks():
+            self._swap_source = None
+            self.track_panel.set_swap_source(None)
+            return
         if self._swap_source is None:
             self._swap_source = track.id
             self.track_panel.set_swap_source(track.id)
@@ -720,6 +743,8 @@ class MainWindow(QMainWindow):
         return box.clickedButton() is ignore
 
     def _on_move_requested(self, source_id: str, target: str, before: bool) -> None:
+        if not self._can_reorder_tracks():
+            return
         source = self.track_panel.find_track(source_id)
         if source is None:
             return

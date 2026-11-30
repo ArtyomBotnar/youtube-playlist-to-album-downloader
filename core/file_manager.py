@@ -201,6 +201,7 @@ def rename_track(track: TrackItem, new_name: str, config: AppConfig) -> Path:
     target = _free_path(track.file_path.with_name(cleaned + suffix), config)
     track.file_path.replace(target)
     track.file_path = target
+    track.custom_filename = True
     return target
 
 
@@ -245,8 +246,20 @@ def update_tags(
     return track
 
 
+def _sync_index_in_filename(name: str, index: int) -> str:
+    """Заменяет ведущий номер в имени файла, сохраняя остальную часть."""
+    match = re.match(r"^(\s*\d+)(\s*[-_. ]+\s*.+)$", name)
+    if match:
+        return f"{index:02d}{match.group(2)}"
+    return f"{index:02d} - {name.lstrip()}"
+
+
 def renumber_group(group: FolderGroup, config: AppConfig) -> None:
-    """Пересчитывает номера и переименовывает файлы целой папки."""
+    """Пересчитывает номера и переименовывает файлы целой папки.
+
+    Если пользователь вручную задал имя файла (custom_filename), при
+    перемещении/свапе сохраняем его и меняем только ведущий номер.
+    """
     tracks = list(group.tracks)
     for index, track in enumerate(tracks, start=1):
         track.index = index
@@ -261,9 +274,18 @@ def renumber_group(group: FolderGroup, config: AppConfig) -> None:
         temporaries.append((track, temporary))
 
     for track, temporary in temporaries:
-        target = target_path(track, temporary.parent, config)
-        if target.exists():
-            target.unlink()
+        if track.custom_filename:
+            desired_name = _sync_index_in_filename(
+                track.file_path.name if track.file_path else temporary.name, track.index
+            )
+            cleaned = sanitize_filename(Path(desired_name).stem)
+            target = temporary.parent / f"{cleaned}{temporary.suffix}"
+            if target.exists():
+                target.unlink()
+        else:
+            target = target_path(track, temporary.parent, config)
+            if target.exists():
+                target.unlink()
         temporary.replace(target)
         track.file_path = target
         if target.suffix.lower() == ".mp3":

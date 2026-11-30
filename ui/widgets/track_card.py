@@ -233,6 +233,16 @@ class TrackCard(QFrame):
         self.file_edit_btn.setChecked(False)
         self._sync_file_editor()
 
+    def _reorder_enabled(self) -> bool:
+        window = self.window()
+        config = getattr(window, "config", None)
+        template = getattr(config, "filename_template", None)
+        if not template:
+            return False
+        first = template[0]
+        kind = first.kind if hasattr(first, "kind") else first
+        return str(getattr(kind, "value", kind)) == "index"
+
     # ---------------------------------------------------------- drag/drop
 
     def mousePressEvent(self, event) -> None:  # noqa: ANN001 - Qt-сигнал
@@ -244,6 +254,9 @@ class TrackCard(QFrame):
         if self._drag_start is not None:
             delta = (event.position().toPoint() - self._drag_start).manhattanLength()
             if delta >= QApplication.startDragDistance():
+                if not self._reorder_enabled():
+                    self._drag_start = None
+                    return
                 mime = QMimeData()
                 mime.setData(TRACK_MIME, self.track.id.encode("utf-8"))
                 drag = QDrag(self)
@@ -258,10 +271,12 @@ class TrackCard(QFrame):
         super().mouseReleaseEvent(event)
 
     def dragEnterEvent(self, event) -> None:  # noqa: ANN001 - Qt-сигнал
-        if event.mimeData().hasFormat(TRACK_MIME):
+        if event.mimeData().hasFormat(TRACK_MIME) and self._reorder_enabled():
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:  # noqa: ANN001 - Qt-сигнал
+        if not self._reorder_enabled():
+            return
         try:
             source_id = event.mimeData().data(TRACK_MIME).data().decode("utf-8")
         except (UnicodeDecodeError, ValueError):
