@@ -245,3 +245,30 @@ def test_main_window_persists_settings(
         assert not saved.use_ollama
     finally:
         window.close()
+
+
+def test_main_window_model_combo_enabled_when_ollama_available(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    config_path = tmp_path / "config.json"
+    window = MainWindow(AppConfig(use_ollama=False), config_path=config_path)
+    try:
+        window._on_ollama_status(OllamaStatus(False, []))
+        assert not window.ollama_model_combo.isEnabled()
+
+        window._on_ollama_status(OllamaStatus(True, ["llama3", "gemma"]))
+        assert not window.ollama_check.isChecked()
+        assert window.ollama_model_combo.isEnabled()
+        assert [
+            window.ollama_model_combo.itemText(i)
+            for i in range(window.ollama_model_combo.count())
+        ] == ["llama3", "gemma"]
+
+        window.ollama_model_combo.setCurrentText("gemma")
+        assert window.config.ollama_model == "gemma"
+        assert AppConfig.load(config_path).ollama_model == "gemma"
+    finally:
+        window.close()

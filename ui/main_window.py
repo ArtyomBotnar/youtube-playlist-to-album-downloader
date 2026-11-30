@@ -395,7 +395,9 @@ class MainWindow(QMainWindow):
                 self.ollama_model_combo.addItems(models)
                 if self.config.ollama_model in models:
                     self.ollama_model_combo.setCurrentText(self.config.ollama_model)
-            self.ollama_model_combo.setEnabled(self.ollama_check.isChecked())
+            # Выбор модели доступен независимо от того, включена ли локальная LLM:
+            # пользователь может заранее выбрать модель, а затем включить чекбокс.
+            self.ollama_model_combo.setEnabled(True)
             self._log(f"Ollama доступна. Модели: {', '.join(models)}")
         else:
             with QSignalBlocker(self.ollama_check):
