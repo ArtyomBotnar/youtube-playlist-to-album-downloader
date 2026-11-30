@@ -1,0 +1,445 @@
+"""Главное окно приложения: настройки, отбор треков и фоновое скачивание."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.downloader import DownloadProgress, YtDlpDownloader
+from core.metadata import (
+    MetadataEnricher,
+    OllamaStatus,
+    TitleParser,
+    create_llm_client,
+)
+from core.models import AppConfig, ExportFormat, SortMode, TrackItem
+from ui.cookies_dialog import CookiesDialog
+from ui.playlist_dialog import PlaylistSelectionDialog
+from ui.workers import (
+    DownloadWorker,
+    OllamaCheckWorker,
+    PlaylistFetchWorker,
+)
+
+SORT_MODES = [SortMode.PLAYLIST, SortMode.ALPHABET, SortMode.SMART_SHUFFLE]
+DISC_PRESETS = [700, 4700, 9400]
+
+
+class MainWindow(QMainWindow):
+    output_dir_changed = Signal(str)
+    track_ready = Signal(object)
+
+    def __init__(
+        self,
+        config: AppConfig,
+        config_path: Path | str = "config.json",
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.config = config
+        self.config_path = Path(config_path)
+        self.cookies_path: Path | None = None
+        self._tracks: list[TrackItem] = []
+        self._selection_dialog: PlaylistSelectionDialog | None = None
+        self._workers: list[object] = []
+        self._active_worker: object | None = None
+
+        self.setWindowTitle("YouTube Playlist to Album Downloader")
+        self.resize(1080, 760)
+        self._build_ui()
+        self._sync_controls_from_config()
+        self._connect_signals()
+        self._start_ollama_detection()
+
+    # ---------------------------------------------------------------- UI
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+
+        url_row = QHBoxLayout()
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText("https://youtube.com/playlist?list=...")
+        self.list_button = QPushButton("Список")
+        self.start_button = QPushButton("Начать")
+        url_row.addWidget(self.url_edit)
+        url_row.addWidget(self.list_button)
+        url_row.addWidget(self.start_button)
+        root.addLayout(url_row)
+        root.addWidget(
+            QLabel(
+                "Вставьте ссылку на плейлист. Убедитесь, что плейлист "
+                "общедоступен (или подключены cookies)."
+            )
+        )
+
+        dir_row = QHBoxLayout()
+        self.dir_edit = QLineEdit()
+        self.choose_dir_button = QPushButton("Выбрать...")
+        self.cookies_button = QPushButton("Подключить cookies")
+        self.cookies_status = QLabel("Не заданы")
+        dir_row.addWidget(QLabel("Папка:"))
+        dir_row.addWidget(self.dir_edit)
+        dir_row.addWidget(self.choose_dir_button)
+        dir_row.addWidget(self.cookies_button)
+        dir_row.addWidget(self.cookies_status)
+        root.addLayout(dir_row)
+
+        settings = QGroupBox("Настройки экспорта и сортировки")
+        form = QFormLayout(settings)
+
+        format_row = QHBoxLayout()
+        self.mp3_radio = QRadioButton("MP3 (320 kbps)")
+        self.cd_radio = QRadioButton("Audio CD (WAV 44.1 kHz)")
+        self.m3u_check = QCheckBox("Генерировать .m3u8")
+        format_row.addWidget(self.mp3_radio)
+        format_row.addWidget(self.cd_radio)
+        format_row.addWidget(self.m3u_check)
+        format_row.addStretch(1)
+        form.addRow("Формат:", format_row)
+
+        split_row = QHBoxLayout()
+        self.split_check = QCheckBox("Разделить по:")
+        self.split_combo = QComboBox()
+        self.split_combo.addItems(
+            ["700 МБ (CD)", "4700 МБ (DVD)", "9400 МБ (DVD-DL)", "Ручной"]
+        )
+        self.manual_split_spin = QSpinBox()
+        self.manual_split_spin.setRange(256, 100000)
+        self.manual_split_spin.setSuffix(" МБ")
+        split_row.addWidget(self.split_check)
+        split_row.addWidget(self.split_combo)
+        split_row.addWidget(self.manual_split_spin)
+        split_row.addWidget(QLabel("(мин. 256 МБ)"))
+        split_row.addStretch(1)
+        form.addRow("Разбивка:", split_row)
+
+        self.sort_combo = QComboBox()
+        self.sort_combo.addItems(
+            ["Как в плейлисте", "По алфавиту", "Перемешать (Smart Shuffle)"]
+        )
+        form.addRow("Сортировка:", self.sort_combo)
+
+        ollama_row = QHBoxLayout()
+        self.ollama_check = QCheckBox("Использовать локальную LLM (Ollama)")
+        self.ollama_model_combo = QComboBox()
+        ollama_row.addWidget(self.ollama_check)
+        ollama_row.addWidget(self.ollama_model_combo)
+        ollama_row.addStretch(1)
+        form.addRow("Ollama:", ollama_row)
+
+        self.calculator_label = QLabel(
+            "Калькулятор: выберите треки, чтобы увидеть прогноз объёма."
+        )
+        form.addRow("Калькулятор:", self.calculator_label)
+        root.addWidget(settings)
+
+        progress_row = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.status_label = QLabel("Готов к работе")
+        progress_row.addWidget(self.progress_bar)
+        progress_row.addWidget(self.status_label)
+        root.addLayout(progress_row)
+
+        self.log_toggle = QCheckBox("Показать лог выполнения")
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumHeight(140)
+        self.log_view.hide()
+        root.addWidget(self.log_toggle)
+        root.addWidget(self.log_view)
+
+    def _sync_controls_from_config(self) -> None:
+        self.url_edit.setText(self.config.playlist_url)
+        self.dir_edit.setText(str(self.config.output_dir))
+        self.mp3_radio.setChecked(self.config.export_format is ExportFormat.MP3)
+        self.cd_radio.setChecked(self.config.export_format is ExportFormat.AUDIOCD)
+        self.m3u_check.setChecked(self.config.generate_m3u)
+        self.split_check.setChecked(self.config.split_enabled)
+
+        if self.config.split_limit_mb in DISC_PRESETS:
+            self.split_combo.setCurrentIndex(
+                DISC_PRESETS.index(self.config.split_limit_mb)
+            )
+            self.manual_split_spin.setValue(700)
+        else:
+            self.split_combo.setCurrentIndex(len(DISC_PRESETS))
+            self.manual_split_spin.setValue(self.config.split_limit_mb)
+        self.manual_split_spin.setEnabled(
+            self.split_check.isChecked()
+            and self.split_combo.currentIndex() == len(DISC_PRESETS)
+        )
+        self.split_combo.setEnabled(self.split_check.isChecked())
+
+        index = SORT_MODES.index(self.config.sort_mode)
+        self.sort_combo.setCurrentIndex(index)
+        self.ollama_check.setChecked(self.config.use_ollama)
+        self.ollama_model_combo.addItem(self.config.ollama_model or "llama3")
+
+    def _connect_signals(self) -> None:
+        self.url_edit.textChanged.connect(self._on_url_changed)
+        self.start_button.clicked.connect(self._start_parse)
+        self.list_button.clicked.connect(self._open_selection_dialog)
+        self.choose_dir_button.clicked.connect(self._choose_dir)
+        self.dir_edit.editingFinished.connect(self._persist_settings)
+        self.cookies_button.clicked.connect(self._open_cookies_dialog)
+
+        self.mp3_radio.toggled.connect(self._persist_settings)
+        self.cd_radio.toggled.connect(self._persist_settings)
+        self.m3u_check.toggled.connect(self._persist_settings)
+        self.split_check.toggled.connect(self._persist_settings)
+        self.split_combo.currentIndexChanged.connect(self._persist_settings)
+        self.manual_split_spin.valueChanged.connect(self._persist_settings)
+        self.sort_combo.currentIndexChanged.connect(self._persist_settings)
+        self.ollama_check.toggled.connect(self._persist_settings)
+        self.ollama_model_combo.currentTextChanged.connect(self._persist_settings)
+        self.log_toggle.toggled.connect(self.log_view.setVisible)
+
+    # ------------------------------------------------------------ settings
+
+    def _persist_settings(self, *_args) -> None:
+        self.config.playlist_url = self.url_edit.text().strip()
+        self.config.output_dir = Path(self.dir_edit.text().strip() or "CD_Music")
+        self.config.export_format = (
+            ExportFormat.MP3 if self.mp3_radio.isChecked() else ExportFormat.AUDIOCD
+        )
+        self.config.generate_m3u = self.m3u_check.isChecked()
+        self.config.split_enabled = self.split_check.isChecked()
+        self.config.split_limit_mb = (
+            self.manual_split_spin.value()
+            if self.split_combo.currentIndex() == len(DISC_PRESETS)
+            else DISC_PRESETS[self.split_combo.currentIndex()]
+        )
+        self.config.sort_mode = SORT_MODES[self.sort_combo.currentIndex()]
+        self.config.use_ollama = (
+            self.ollama_check.isEnabled() and self.ollama_check.isChecked()
+        )
+        if self.ollama_model_combo.currentText():
+            self.config.ollama_model = self.ollama_model_combo.currentText()
+        try:
+            self.config.save(self.config_path)
+        except OSError as exc:
+            self._log(f"Не удалось сохранить настройки: {exc}")
+
+    def _on_url_changed(self) -> None:
+        # Кэш диалога живёт до ввода нового URL.
+        if self._selection_dialog is not None:
+            self._selection_dialog.close()
+            self._selection_dialog.deleteLater()
+            self._selection_dialog = None
+        self._tracks = []
+
+    def _choose_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Папка сохранения")
+        if not path:
+            return
+        self.dir_edit.setText(path)
+        self._persist_settings()
+        self.output_dir_changed.emit(path)
+
+    def _open_cookies_dialog(self) -> None:
+        dialog = CookiesDialog(self.cookies_path, self)
+        dialog.cookies_selected.connect(self._set_cookies)
+        dialog.cookies_cleared.connect(self._clear_cookies)
+        dialog.exec()
+
+    def _set_cookies(self, path: str) -> None:
+        self.cookies_path = Path(path)
+        self.cookies_status.setText(f"Активны: {self.cookies_path.name}")
+        self._log(f"Подключены cookies: {self.cookies_path.name}")
+
+    def _clear_cookies(self) -> None:
+        self.cookies_path = None
+        self.cookies_status.setText("Не заданы")
+        self._log("Cookies отключены")
+
+    # -------------------------------------------------------------- Ollama
+
+    def _start_ollama_detection(self) -> None:
+        worker = OllamaCheckWorker(self.config.ollama_base_url)
+        worker.ollama_checked.connect(self._on_ollama_status)
+        self._workers.append(worker)
+        worker.start()
+
+    def _on_ollama_status(self, status: OllamaStatus) -> None:
+        if status.available:
+            self.ollama_check.setEnabled(True)
+            with QSignalBlocker(self.ollama_check):
+                self.ollama_check.setChecked(self.config.use_ollama)
+            models = status.models or [self.config.ollama_model or "llama3"]
+            with QSignalBlocker(self.ollama_model_combo):
+                self.ollama_model_combo.clear()
+                self.ollama_model_combo.addItems(models)
+                if self.config.ollama_model in models:
+                    self.ollama_model_combo.setCurrentText(self.config.ollama_model)
+            self.ollama_model_combo.setEnabled(self.ollama_check.isChecked())
+            self._log(f"Ollama доступна. Модели: {', '.join(models)}")
+        else:
+            with QSignalBlocker(self.ollama_check):
+                self.ollama_check.setChecked(False)
+            self.ollama_check.setEnabled(False)
+            self.ollama_model_combo.setEnabled(False)
+            self.config.use_ollama = False
+            self.config.save(self.config_path)
+            self._log(f"Ollama недоступна: {status.error or 'нет ответа'}")
+
+    # ------------------------------------------------------------- pipeline
+
+    def _make_downloader(self) -> YtDlpDownloader:
+        return YtDlpDownloader(
+            cookiefile=self.cookies_path,
+            ffmpeg_path=self.config.ffmpeg_path or None,
+        )
+
+    def _make_enricher(self) -> MetadataEnricher:
+        use_llm = (
+            self.config.use_ollama
+            and self.ollama_check.isEnabled()
+            and self.ollama_check.isChecked()
+        )
+        client = None
+        if use_llm:
+            client = create_llm_client(
+                self.config.ollama_base_url, self.config.llm_api_key
+            )
+        parser = TitleParser(
+            llm_client=client, model=self.config.ollama_model, use_llm=use_llm
+        )
+        try:
+            from ytmusicapi import YTMusic
+
+            ytmusic = YTMusic()
+        except Exception:
+            ytmusic = None
+        return MetadataEnricher(parser=parser, ytmusic_client=ytmusic)
+
+    def _set_busy(self, busy: bool, message: str) -> None:
+        self.start_button.setEnabled(not busy)
+        self.list_button.setEnabled(not busy)
+        self.status_label.setText(message)
+        if not busy:
+            self.progress_bar.setRange(0, 100)
+
+    def _start_parse(self) -> None:
+        url = self.url_edit.text().strip()
+        if not url:
+            QMessageBox.warning(self, "Ошибка", "Вставьте ссылку на плейлист.")
+            return
+        self._persist_settings()
+        self._set_busy(True, "Получаем список треков...")
+        worker = PlaylistFetchWorker(url, self._make_downloader())
+        worker.tracks_ready.connect(self._on_tracks_ready)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(lambda: self._worker_finished(worker))
+        self._workers.append(worker)
+        self._active_worker = worker
+        worker.start()
+
+    def _open_selection_dialog(self) -> None:
+        if self._selection_dialog is not None and self._tracks:
+            self._selection_dialog.show()
+            self._selection_dialog.raise_()
+            self._selection_dialog.activateWindow()
+            return
+        self._start_parse()
+
+    def _on_tracks_ready(self, tracks: list[TrackItem]) -> None:
+        self._tracks = tracks
+        dialog = PlaylistSelectionDialog(tracks, self)
+        dialog.download_requested.connect(self._start_download)
+        self._selection_dialog = dialog
+        self._set_busy(False, f"Найдено треков: {len(tracks)}")
+        self._log(f"Получен список: {len(tracks)} треков")
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _start_download(self, tracks: list[TrackItem]) -> None:
+        if not tracks:
+            return
+        self._persist_settings()
+        worker = DownloadWorker(
+            tracks=tracks,
+            output_dir=self.config.output_dir,
+            export_format=self.config.export_format,
+            downloader=self._make_downloader(),
+            enricher=self._make_enricher(),
+            config=self.config,
+        )
+        worker.progress.connect(self._on_progress)
+        worker.track_done.connect(self._on_track_done)
+        worker.download_finished.connect(self._on_download_finished)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(lambda: self._worker_finished(worker))
+        self._workers.append(worker)
+        self._active_worker = worker
+        self._set_busy(True, f"Скачиваем треков: {len(tracks)}")
+        worker.start()
+
+    def _on_progress(self, progress: DownloadProgress) -> None:
+        if progress.percent is not None:
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(int(progress.percent))
+        else:
+            self.progress_bar.setRange(0, 0)
+        self.status_label.setText(f"[{progress.index:02d}] {progress.message}")
+
+    def _on_track_done(self, track: TrackItem) -> None:
+        self._log(f"Сохранено: {track.display_name}")
+        self.track_ready.emit(track)
+
+    def _on_download_finished(self, done: int, total: int) -> None:
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
+        self._set_busy(False, f"Готово: {done} / {total}")
+        self._log(f"Завершено: {done} из {total} треков")
+
+    def _on_worker_failed(self, message: str) -> None:
+        self._set_busy(False, "Ошибка")
+        self._log(f"Ошибка: {message}")
+        QMessageBox.warning(self, "Ошибка", message)
+
+    def _worker_finished(self, worker: object) -> None:
+        if self._active_worker is worker:
+            self._active_worker = None
+        if worker in self._workers:
+            self._workers.remove(worker)
+        worker.deleteLater()  # type: ignore[attr-defined]
+
+    # ---------------------------------------------------------------- misc
+
+    def _log(self, message: str) -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        self.log_view.appendPlainText(f"[{stamp}] {message}")
+
+    def closeEvent(self, event) -> None:  # noqa: ANN001 - Qt-сигнал
+        for worker in list(self._workers):
+            if hasattr(worker, "cancel"):
+                worker.cancel()  # type: ignore[attr-defined]
+            if hasattr(worker, "isRunning") and worker.isRunning():  # type: ignore[attr-defined]
+                worker.wait(3000)  # type: ignore[attr-defined]
+        super().closeEvent(event)
