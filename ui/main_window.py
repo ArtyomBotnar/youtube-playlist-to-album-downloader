@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -626,7 +626,7 @@ class MainWindow(QMainWindow):
                 self.config,
                 generate_cue=generate_cue,
             )
-        except OSError as exc:
+        except Exception as exc:  # обновление плейлиста не должно блокировать рескан
             self._log(f"Не удалось обновить плейлисты: {exc}")
         self._scan_output_dir()
 
@@ -670,10 +670,19 @@ class MainWindow(QMainWindow):
     def _on_delete_requested(self, track: TrackItem) -> None:
         if not self._confirm_delete(track):
             return
+        if (
+            track.file_path is not None
+            and self.track_panel.player.source()
+            == QUrl.fromLocalFile(str(track.file_path))
+        ):
+            # Windows держит файл открытым, пока QMediaPlayer не сбросит source.
+            self.track_panel.stop_playback()
         try:
             file_manager.delete_track(track, self._groups, self.config)
         except OSError as exc:
-            self._log(f"Не удалось удалить файл: {exc}")
+            message = f"Не удалось удалить файл: {exc}"
+            self.status_label.setText(message)
+            self._log(message)
             return
         self._log(f"Удалён: {track.display_name}")
         self._after_file_change()

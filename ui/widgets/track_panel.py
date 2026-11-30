@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QMimeData, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, Qt, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
@@ -82,6 +82,11 @@ class TrackPanel(QWidget):
                 self.layout.addWidget(card)
 
         self.layout.addStretch(1)
+
+    def stop_playback(self) -> None:
+        """Освобождает аудиофайл перед удалением/переименованием на Windows."""
+        self.player.stop()
+        self.player.setSource(QUrl())
 
     def find_track(self, track_id: str) -> TrackItem | None:
         for group in self.groups:

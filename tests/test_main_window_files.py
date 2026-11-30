@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from PySide6.QtCore import QUrl  # noqa: E402
+
 from core.file_manager import scan_directory
 from core.metadata import OllamaStatus, read_id3_tags, write_id3_tags
 from core.models import AppConfig, FilenameBlock, FilenameBlockKind, TrackItem
@@ -133,6 +135,48 @@ def test_main_window_delete_dialog_and_checkbox(
     assert not file.exists()
     assert groups[0].tracks == []
     assert not window.config.ask_before_delete
+
+
+def test_main_window_delete_button_removes_file_and_releases_player(
+    window: MainWindow, tmp_path: Path, source_mp3: Path
+) -> None:
+    root = tmp_path / "music"
+    file = copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    groups = scan_directory(root, window.config)
+    window._on_folders_ready(groups)
+    track = groups[0].tracks[0]
+    DialogStub.choice = "Удалить"
+
+    window.track_panel.player.setSource(QUrl.fromLocalFile(str(file)))
+    assert window.track_panel.player.source() == QUrl.fromLocalFile(str(file))
+
+    window.track_panel.cards[track.id].delete_button.click()
+
+    assert not file.exists()
+    assert groups[0].tracks == []
+    assert window.track_panel.player.source() == QUrl()
+
+
+def test_main_window_delete_reports_locked_file(
+    window: MainWindow,
+    tmp_path: Path,
+    source_mp3: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "music"
+    file = copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    groups = scan_directory(root, window.config)
+    window._on_folders_ready(groups)
+    DialogStub.choice = "Удалить"
+
+    def locked(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("файл занят другим процессом")
+
+    monkeypatch.setattr("ui.main_window.file_manager.delete_track", locked)
+    window._on_delete_requested(groups[0].tracks[0])
+
+    assert file.exists()
+    assert "Не удалось удалить файл" in window.status_label.text()
 
 
 def test_main_window_swap_moves_files_between_folders(
