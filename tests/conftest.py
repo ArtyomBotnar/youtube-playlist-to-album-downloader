@@ -121,6 +121,16 @@ def fake_ffmpeg(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def source_mp3(tmp_path: Path, silent_mp3: Path) -> Path:
+    """MP3 вне сканируемой папки: копируется отсюда в тестовые каталоги."""
+    source = tmp_path.parent / f"source-{tmp_path.name}.mp3"
+    shutil.copy2(silent_mp3, source)
+    silent_mp3.unlink()
+    yield source
+    source.unlink(missing_ok=True)
+
+
+@pytest.fixture
 def sample_track() -> TrackItem:
     return TrackItem(
         id="abc12345",

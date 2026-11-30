@@ -1,0 +1,389 @@
+"""Сканирование папки и операции с сохранёнными файлами: rename, swap, move."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+from typing import Sequence
+
+from .metadata import (
+    TrackMeta,
+    build_filename,
+    read_id3_tags,
+    sanitize_filename,
+    write_id3_tags,
+)
+from .models import AppConfig, ExportFormat, FolderGroup, TrackItem, TrackStatus
+from .organizer import (
+    AUDIO_CD_LIMIT_SEC,
+    MB,
+    PAUSE_SEC,
+    DiscPlan,
+    effective_limit_mb,
+    generate_cue_files,
+    generate_playlists,
+)
+
+AUDIO_EXTENSIONS = {".mp3", ".wav"}
+
+
+def _meta_from_track(track: TrackItem) -> TrackMeta:
+    return TrackMeta(
+        artist=track.artist or track.channel or "Unknown Artist",
+        title=track.title or track.raw_title or f"Track {track.index}",
+        album=track.album,
+        year=track.year,
+        genre=track.genre,
+    )
+
+
+def scan_directory(root: Path | str, config: AppConfig | None = None) -> list[FolderGroup]:
+    """Рекурсивно находит аудиофайлы и читает их теги и длительность."""
+    base = Path(root)
+    if not base.is_dir():
+        return []
+
+    groups: dict[str, FolderGroup] = {}
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        relative = path.parent.relative_to(base)
+        name = "" if relative == Path(".") else relative.as_posix()
+        group = groups.setdefault(name, FolderGroup(name=name, path=path.parent))
+        info = read_id3_tags(path)
+        match = re.match(r"^(\d+)", path.stem)
+        index = info["track_number"] or (int(match.group(1)) if match else len(group.tracks) + 1)
+        group.tracks.append(
+            TrackItem(
+                id=str(path),
+                url=path.as_uri(),
+                index=index,
+                raw_title=path.stem,
+                channel=info["artist"],
+                artist=info["artist"],
+                title=info["title"],
+                album=info["album"],
+                year=info["year"],
+                genre=info["genre"],
+                duration_sec=info["duration_sec"],
+                file_path=path,
+                folder_name=name,
+                file_size_bytes=path.stat().st_size,
+                status=TrackStatus.DONE,
+            )
+        )
+
+    result = [groups[name] for name in sorted(groups, key=lambda n: (bool(n), n))]
+    for group in result:
+        group.tracks.sort(key=lambda track: (track.index, track.raw_title))
+        for index, track in enumerate(group.tracks, start=1):
+            track.index = index
+        if config is not None:
+            _apply_limits(group, config)
+    return result
+
+
+def _apply_limits(group: FolderGroup, config: AppConfig) -> None:
+    if config.export_format is ExportFormat.AUDIOCD:
+        group.limit_seconds = AUDIO_CD_LIMIT_SEC
+        group.limit_bytes = None
+    else:
+        group.limit_bytes = int(effective_limit_mb(config.split_limit_mb) * MB)
+        group.limit_seconds = None
+    group.overflow = is_group_over_limit(group, config)
+
+
+def group_fill(group: FolderGroup, config: AppConfig) -> tuple[float, float, bool]:
+    """Возвращает (заполнение, лимит, переполнение) в МБ или минутах."""
+    if config.export_format is ExportFormat.AUDIOCD:
+        used = float(group.duration_sec + PAUSE_SEC * max(0, len(group.tracks) - 1))
+        limit = float(group.limit_seconds or AUDIO_CD_LIMIT_SEC)
+        return used / 60.0, limit / 60.0, group.overflow
+    used = group.size_bytes / MB
+    limit = (group.limit_bytes or int(effective_limit_mb(config.split_limit_mb) * MB)) / MB
+    return used, limit, group.overflow
+
+
+def is_group_over_limit(
+    group: FolderGroup,
+    config: AppConfig,
+    extra: TrackItem | None = None,
+    *,
+    excluding: TrackItem | None = None,
+) -> bool:
+    """Проверяет лимит тома с учётом гипотетического добавления/удаления трека."""
+    if not config.split_enabled:
+        return False
+    tracks = [track for track in group.tracks if track is not excluding]
+    if extra is not None:
+        tracks.append(extra)
+    if config.export_format is ExportFormat.AUDIOCD:
+        seconds = sum(track.duration_sec for track in tracks)
+        seconds += PAUSE_SEC * max(0, len(tracks) - 1)
+        return seconds > AUDIO_CD_LIMIT_SEC
+    total = sum(track.file_size_bytes for track in tracks)
+    return total > int(effective_limit_mb(config.split_limit_mb) * MB)
+
+
+def target_path(
+    track: TrackItem,
+    target_dir: Path | str,
+    config: AppConfig,
+    index: int | None = None,
+) -> Path:
+    extension = (
+        track.file_path.suffix.lstrip(".").lower() if track.file_path else "mp3"
+    )
+    name = build_filename(
+        track=track,
+        meta=_meta_from_track(track),
+        index=index if index is not None else track.index,
+        template=config.filename_template,
+        separator=config.separator,
+        extension=extension,
+        bitrate_kbps=320 if extension == "mp3" else None,
+    )
+    return Path(target_dir) / name
+
+
+def _free_path(path: Path, config: AppConfig) -> Path:
+    if not path.exists():
+        return path
+    if config.overwrite_existing:
+        path.unlink()
+        return path
+    stem, suffix = path.stem, path.suffix
+    counter = 2
+    while path.exists():
+        path = path.with_name(f"{stem} ({counter}){suffix}")
+        counter += 1
+    return path
+
+
+def rename_track(track: TrackItem, new_name: str, config: AppConfig) -> Path:
+    """Переименовывает файл, очищая имя санитайзером."""
+    if track.file_path is None or not track.file_path.exists():
+        raise FileNotFoundError("Файл трека не найден")
+    suffix = track.file_path.suffix
+    cleaned = sanitize_filename(Path(new_name).stem) or f"{track.index:02d} - Track"
+    target = _free_path(track.file_path.with_name(cleaned + suffix), config)
+    track.file_path.replace(target)
+    track.file_path = target
+    return target
+
+
+def rename_to_template(track: TrackItem, config: AppConfig) -> Path:
+    if track.file_path is None:
+        raise FileNotFoundError("Файл трека не найден")
+    target = _free_path(
+        target_path(track, track.file_path.parent, config), config
+    )
+    if target == track.file_path:
+        return target
+    track.file_path.replace(target)
+    track.file_path = target
+    return target
+
+
+def update_tags(
+    track: TrackItem,
+    artist: str,
+    title: str,
+    config: AppConfig,
+    *,
+    rename: bool = False,
+) -> TrackItem:
+    """Перезаписывает ID3-теги и опционально переименовывает файл."""
+    if track.file_path is None or not track.file_path.exists():
+        raise FileNotFoundError("Файл трека не найден")
+    track.artist = artist
+    track.title = title
+    if track.file_path.suffix.lower() == ".mp3":
+        write_id3_tags(
+            track.file_path,
+            artist=artist,
+            title=title,
+            album=track.album,
+            year=track.year,
+            genre=track.genre,
+            track_number=track.index,
+        )
+    if rename:
+        rename_to_template(track, config)
+    return track
+
+
+def renumber_group(group: FolderGroup, config: AppConfig) -> None:
+    """Пересчитывает номера и переименовывает файлы целой папки."""
+    tracks = sorted(group.tracks, key=lambda track: track.index)
+    for index, track in enumerate(tracks, start=1):
+        track.index = index
+    temporaries: list[tuple[TrackItem, Path]] = []
+    for track in tracks:
+        if track.file_path is None or not track.file_path.exists():
+            continue
+        temporary = track.file_path.with_name(
+            f"__renumber_{uuid.uuid4().hex}{track.file_path.suffix}"
+        )
+        track.file_path.replace(temporary)
+        temporaries.append((track, temporary))
+
+    for track, temporary in temporaries:
+        target = target_path(track, temporary.parent, config)
+        if target.exists():
+            target.unlink()
+        temporary.replace(target)
+        track.file_path = target
+        if target.suffix.lower() == ".mp3":
+            write_id3_tags(
+                target,
+                artist=track.artist or track.channel,
+                title=track.title or track.raw_title,
+                album=track.album,
+                year=track.year,
+                genre=track.genre,
+                track_number=track.index,
+            )
+
+
+def reorder_group(
+    group: FolderGroup,
+    source: TrackItem,
+    target: TrackItem,
+    config: AppConfig,
+    *,
+    before: bool = True,
+) -> None:
+    """Переставляет трек внутри папки и авто-нумерует файлы."""
+    if source not in group.tracks or target not in group.tracks or source is target:
+        return
+    group.tracks.remove(source)
+    destination = group.tracks.index(target)
+    if not before:
+        destination += 1
+    group.tracks.insert(destination, source)
+    for index, track in enumerate(group.tracks, start=1):
+        track.index = index
+    renumber_group(group, config)
+
+
+def swap_tracks(
+    first: TrackItem,
+    second: TrackItem,
+    config: AppConfig,
+    groups: Sequence[FolderGroup] | None = None,
+) -> tuple[Path, Path]:
+    """Меняет файлы местами вместе с именами, номерами и папками."""
+    first_path, second_path = first.file_path, second.file_path
+    if first_path is None or second_path is None:
+        raise ValueError("Оба трека должны иметь файлы")
+    if not first_path.exists() or not second_path.exists():
+        raise FileNotFoundError("Один из файлов не найден")
+
+    first_temp = first_path.with_name(f"__swap_{uuid.uuid4().hex}{first_path.suffix}")
+    first_path.replace(first_temp)
+    if second_path.exists():
+        second_path.replace(first_path)
+    first_temp.replace(second_path)
+
+    first.file_path, second.file_path = second_path, first_path
+    first.folder_name, second.folder_name = second.folder_name, first.folder_name
+    first.index, second.index = second.index, first.index
+
+    if groups:
+        first_group = next((g for g in groups if first in g.tracks), None)
+        second_group = next((g for g in groups if second in g.tracks), None)
+        if first_group and second_group and first_group is not second_group:
+            first_position = first_group.tracks.index(first)
+            second_position = second_group.tracks.index(second)
+            first_group.tracks[first_position] = second
+            second_group.tracks[second_position] = first
+        affected = [
+            group
+            for group in groups
+            if first in group.tracks or second in group.tracks
+        ]
+        for group in affected:
+            renumber_group(group, config)
+    return first.file_path, second.file_path
+
+
+def move_track(
+    track: TrackItem,
+    target_group: FolderGroup,
+    config: AppConfig,
+    groups: Sequence[FolderGroup] | None = None,
+    *,
+    before: TrackItem | None = None,
+) -> FolderGroup:
+    """Переносит файл в другую папку (или в конец той же) с авто-нумерацией."""
+    source_group = next(
+        (group for group in (groups or []) if track in group.tracks), None
+    )
+    if source_group is not None and source_group is not target_group:
+        source_group.tracks.remove(track)
+
+    if track in target_group.tracks:
+        target_group.tracks.remove(track)
+    if before in target_group.tracks and before is not track:
+        insertion = target_group.tracks.index(before)
+    else:
+        insertion = len(target_group.tracks)
+    target_group.tracks.insert(insertion, track)
+
+    for index, item in enumerate(target_group.tracks, start=1):
+        item.index = index
+
+    target_dir = Path(target_group.path)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    desired = target_path(track, target_dir, config)
+    destination = desired if desired == track.file_path else _free_path(desired, config)
+    if track.file_path is not None and track.file_path.exists() and destination != track.file_path:
+        track.file_path.replace(destination)
+    track.file_path = destination
+    track.folder_name = target_group.name
+    renumber_group(target_group, config)
+    if source_group is not None and source_group is not target_group:
+        renumber_group(source_group, config)
+    return source_group or target_group
+
+
+def delete_track(
+    track: TrackItem, groups: Sequence[FolderGroup], config: AppConfig  # noqa: ARG001
+) -> FolderGroup | None:
+    """Удаляет файл с диска и из группы."""
+    for group in groups:
+        if track not in group.tracks:
+            continue
+        group.tracks.remove(track)
+        if track.file_path is not None and track.file_path.exists():
+            track.file_path.unlink()
+        for index, item in enumerate(group.tracks, start=1):
+            item.index = index
+        renumber_group(group, config)
+        return group
+    return None
+
+
+def refresh_playlists(
+    groups: Sequence[FolderGroup],
+    root: Path | str,
+    config: AppConfig,
+    *,
+    generate_cue: bool = False,
+) -> list[Path]:
+    """Перезаписывает .m3u8 и (по запросу) .cue после ручных изменений."""
+    plans = [
+        DiscPlan(
+            name=group.name,
+            tracks=list(group.tracks),
+            limit_value=float(group.limit_seconds or 0),
+            used_value=float(group.duration_sec),
+        )
+        for group in groups
+    ]
+    written = generate_playlists(plans, root, enabled=config.generate_m3u)
+    if generate_cue:
+        written.extend(generate_cue_files(plans, root, enabled=True))
+    return written

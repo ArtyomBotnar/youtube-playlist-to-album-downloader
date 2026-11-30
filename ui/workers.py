@@ -14,6 +14,7 @@ from core.downloader import (
     DownloadResult,
     YtDlpDownloader,
 )
+from core.file_manager import scan_directory
 from core.metadata import MetadataEnricher, detect_ollama
 from core.models import AppConfig, ExportFormat, TrackItem
 from core.organizer import DiscPlan, generate_cue_files, generate_playlists
@@ -49,6 +50,22 @@ class PlaylistFetchWorker(QThread):
             self.failed.emit(str(exc))
         else:
             self.tracks_ready.emit(tracks)
+
+
+class FolderScanWorker(QThread):
+    folders_ready = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, root: Path | str, config: AppConfig, parent=None) -> None:
+        super().__init__(parent)
+        self.root = Path(root)
+        self.config = config
+
+    def run(self) -> None:
+        try:
+            self.folders_ready.emit(scan_directory(self.root, self.config))
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class DownloadWorker(QThread):
@@ -94,7 +111,11 @@ class DownloadWorker(QThread):
         if result.path is None or not result.path.exists():
             return
         track = self.enricher.finalize(result, folder, self.config)
-        track.folder_name = folder.name
+        try:
+            relative = folder.relative_to(self.output_dir)
+        except ValueError:
+            relative = folder
+        track.folder_name = "" if relative == Path(".") else relative.as_posix()
         self.track_done.emit(track)
 
     def _folder_for(self, plan: DiscPlan) -> Path:

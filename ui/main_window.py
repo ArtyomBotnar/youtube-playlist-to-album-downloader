@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core import file_manager
 from core.downloader import DownloadProgress, YtDlpDownloader
 from core.metadata import (
     MetadataEnricher,
@@ -34,7 +35,7 @@ from core.metadata import (
     TitleParser,
     create_llm_client,
 )
-from core.models import AppConfig, ExportFormat, SortMode, TrackItem
+from core.models import AppConfig, ExportFormat, FolderGroup, SortMode, TrackItem
 from core.organizer import (
     DiscPlan,
     audio_cd_exceeded,
@@ -47,8 +48,10 @@ from core.organizer import (
 from ui.cookies_dialog import CookiesDialog
 from ui.playlist_dialog import PlaylistSelectionDialog
 from ui.widgets.name_builder import NameBuilder
+from ui.widgets.track_panel import TrackPanel
 from ui.workers import (
     DownloadWorker,
+    FolderScanWorker,
     OllamaCheckWorker,
     PlaylistFetchWorker,
 )
@@ -76,6 +79,8 @@ class MainWindow(QMainWindow):
         self._selection_dialog: PlaylistSelectionDialog | None = None
         self._workers: list[object] = []
         self._active_worker: object | None = None
+        self._groups: list[FolderGroup] = []
+        self._swap_source: str | None = None
 
         self.setWindowTitle("YouTube Playlist to Album Downloader")
         self.resize(1080, 760)
@@ -83,6 +88,7 @@ class MainWindow(QMainWindow):
         self._sync_controls_from_config()
         self._connect_signals()
         self._start_ollama_detection()
+        self._scan_output_dir()
 
     # ---------------------------------------------------------------- UI
 
@@ -201,6 +207,14 @@ class MainWindow(QMainWindow):
         root.addLayout(log_row)
         root.addWidget(self.log_view)
 
+        files_group = QGroupBox(
+            "Скачанные файлы (перетаскивайте плитки, чтобы изменить порядок или папку)"
+        )
+        files_layout = QVBoxLayout(files_group)
+        self.track_panel = TrackPanel(self.config)
+        files_layout.addWidget(self.track_panel)
+        root.addWidget(files_group)
+
     def _sync_controls_from_config(self) -> None:
         self.url_edit.setText(self.config.playlist_url)
         self.dir_edit.setText(str(self.config.output_dir))
@@ -244,6 +258,11 @@ class MainWindow(QMainWindow):
         self.log_toggle.toggled.connect(self.log_view.setVisible)
         self.name_builder.template_changed.connect(self._on_template_changed)
         self.name_builder.separator_changed.connect(self._on_separator_changed)
+        self.track_panel.swap_requested.connect(self._on_swap_requested)
+        self.track_panel.delete_requested.connect(self._on_delete_requested)
+        self.track_panel.tags_requested.connect(self._on_tags_requested)
+        self.track_panel.filename_requested.connect(self._on_filename_requested)
+        self.track_panel.move_requested.connect(self._on_move_requested)
 
     # ------------------------------------------------------------ settings
 
@@ -331,6 +350,7 @@ class MainWindow(QMainWindow):
         self.dir_edit.setText(path)
         self._persist_settings()
         self.output_dir_changed.emit(path)
+        self._scan_output_dir()
 
     def _open_cookies_dialog(self) -> None:
         dialog = CookiesDialog(self.cookies_path, self)
@@ -544,6 +564,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(100)
         self._set_busy(False, f"Готово: {done} / {total}")
         self._log(f"Завершено: {done} из {total} треков")
+        self._scan_output_dir()
 
     def _on_worker_failed(self, message: str) -> None:
         self._set_busy(False, "Ошибка")
@@ -556,6 +577,182 @@ class MainWindow(QMainWindow):
         if worker in self._workers:
             self._workers.remove(worker)
         worker.deleteLater()  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------- saved files UI
+
+    def _scan_output_dir(self) -> None:
+        worker = FolderScanWorker(self.config.output_dir, self.config)
+        worker.folders_ready.connect(self._on_folders_ready)
+        worker.failed.connect(self._on_scan_failed)
+        worker.finished.connect(lambda: self._worker_finished(worker))
+        self._workers.append(worker)
+        worker.start()
+
+    def _on_folders_ready(self, groups: list[FolderGroup]) -> None:
+        self._groups = groups
+        self._swap_source = None
+        self.track_panel.rebuild(groups)
+        self._log(f"Сканирование папки: {sum(len(g.tracks) for g in groups)} файлов")
+
+    def _on_scan_failed(self, message: str) -> None:
+        self._log(f"Не удалось просканировать папку: {message}")
+
+    def _after_file_change(self) -> None:
+        generate_cue = (
+            self.config.export_format is ExportFormat.AUDIOCD
+            and any(group.name for group in self._groups)
+        )
+        for group in self._groups:
+            group.overflow = file_manager.is_group_over_limit(group, self.config)
+            header = self.track_panel.headers.get(group.name)
+            if header is not None:
+                header.set_overflow(group.overflow)
+        try:
+            file_manager.refresh_playlists(
+                self._groups,
+                self.config.output_dir,
+                self.config,
+                generate_cue=generate_cue,
+            )
+        except OSError as exc:
+            self._log(f"Не удалось обновить плейлисты: {exc}")
+        self._scan_output_dir()
+
+    def _on_tags_requested(self, track: TrackItem, artist: str, title: str) -> None:
+        try:
+            file_manager.update_tags(track, artist, title, self.config)
+        except (OSError, FileNotFoundError) as exc:
+            self._log(f"Не удалось записать теги: {exc}")
+            return
+        self._log(f"Теги обновлены: {track.display_name}")
+        self._after_file_change()
+
+    def _on_filename_requested(self, track: TrackItem, name: str) -> None:
+        try:
+            file_manager.rename_track(track, name, self.config)
+        except (OSError, FileNotFoundError) as exc:
+            self._log(f"Не удалось переименовать файл: {exc}")
+            return
+        self._log(f"Файл переименован: {name}")
+        self._after_file_change()
+
+    def _confirm_delete(self, track: TrackItem) -> bool:
+        if not self.config.ask_before_delete:
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("Удалить трек")
+        box.setText("Сохранённый файл будет удалён с диска и из плейлиста")
+        checkbox = QCheckBox("Больше не спрашивать")
+        box.setCheckBox(checkbox)
+        remove = box.addButton("Удалить", QMessageBox.DestructiveRole)
+        box.addButton("Отмена", QMessageBox.RejectRole)
+        box.exec()
+        if checkbox.isChecked():
+            self.config.ask_before_delete = False
+            try:
+                self.config.save(self.config_path)
+            except OSError as exc:
+                self._log(f"Не удалось сохранить настройку: {exc}")
+        return box.clickedButton() is remove
+
+    def _on_delete_requested(self, track: TrackItem) -> None:
+        if not self._confirm_delete(track):
+            return
+        try:
+            file_manager.delete_track(track, self._groups, self.config)
+        except OSError as exc:
+            self._log(f"Не удалось удалить файл: {exc}")
+            return
+        self._log(f"Удалён: {track.display_name}")
+        self._after_file_change()
+
+    def _on_swap_requested(self, track: TrackItem) -> None:
+        if self._swap_source is None:
+            self._swap_source = track.id
+            self.track_panel.set_swap_source(track.id)
+            self.status_label.setText("Выберите второй трек для Swap")
+            return
+        if self._swap_source == track.id:
+            self._swap_source = None
+            self.track_panel.set_swap_source(None)
+            return
+        first = self.track_panel.find_track(self._swap_source)
+        self._swap_source = None
+        self.track_panel.set_swap_source(None)
+        if first is None:
+            return
+        if self._confirm_overflow_for_swap(first, track):
+            return
+        try:
+            file_manager.swap_tracks(first, track, self.config, self._groups)
+        except (OSError, ValueError) as exc:
+            self._log(f"Не удалось поменять треки местами: {exc}")
+            return
+        self._log(f"Swap: {first.display_name} ↔ {track.display_name}")
+        self._after_file_change()
+
+    def _confirm_overflow_for_swap(self, first: TrackItem, second: TrackItem) -> bool:
+        """Возвращает True, если пользователь отменил перенос."""
+        first_group = self.track_panel.group_of(first)
+        second_group = self.track_panel.group_of(second)
+        if first_group is None or second_group is None or first_group is second_group:
+            return False
+        overflow = file_manager.is_group_over_limit(
+            first_group, self.config, extra=second, excluding=first
+        ) or file_manager.is_group_over_limit(
+            second_group, self.config, extra=first, excluding=second
+        )
+        return overflow and not self._confirm_overflow()
+
+    def _confirm_overflow(self) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("Объём файлов превышает допустимый")
+        box.setText(
+            "После переноса суммарный размер/длительность папки превысит "
+            "лимит носителя. Что сделать?"
+        )
+        box.addButton("Отменить перенос", QMessageBox.RejectRole)
+        ignore = box.addButton("Игнорировать", QMessageBox.AcceptRole)
+        box.exec()
+        return box.clickedButton() is ignore
+
+    def _on_move_requested(self, source_id: str, target: str, before: bool) -> None:
+        source = self.track_panel.find_track(source_id)
+        if source is None:
+            return
+        if target.startswith("group:"):
+            name = target.split(":", 1)[1]
+            target_group = next(
+                (group for group in self._groups if group.name == name), None
+            )
+            target_track = None
+        else:
+            target_track = self.track_panel.find_track(target)
+            target_group = (
+                self.track_panel.group_of(target_track) if target_track else None
+            )
+        if target_group is None:
+            return
+
+        source_group = self.track_panel.group_of(source)
+        must_confirm = source_group is not target_group and file_manager.is_group_over_limit(
+            target_group, self.config, extra=source
+        )
+        if must_confirm and not self._confirm_overflow():
+            return
+        try:
+            file_manager.move_track(
+                source,
+                target_group,
+                self.config,
+                self._groups,
+                before=target_track if before else None,
+            )
+        except OSError as exc:
+            self._log(f"Не удалось перенести файл: {exc}")
+            return
+        self._log(f"Перенесено в {target_group.name or 'корневую папку'}")
+        self._after_file_change()
 
     # ---------------------------------------------------------------- misc
 

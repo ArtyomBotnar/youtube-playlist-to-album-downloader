@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import requests
-from mutagen.id3 import APIC, ID3, TCON, TDRC, TIT2, TPE1, TALB
+from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TRCK
 from mutagen.mp3 import MP3
+from mutagen.wave import WAVE
 from openai import OpenAI
 from PIL import Image
 from ytmusicapi import YTMusic
@@ -379,6 +380,7 @@ def write_id3_tags(
     cover_bytes: bytes | None = None,
     year: int | None = None,
     genre: str = "",
+    track_number: int | None = None,
 ) -> None:
     """Записывает теги ID3v2.3 и обложку в MP3."""
     audio = MP3(path, ID3=ID3)
@@ -396,6 +398,8 @@ def write_id3_tags(
         audio.tags.add(TDRC(encoding=3, text=str(year)))
     if genre:
         audio.tags.add(TCON(encoding=3, text=genre))
+    if track_number:
+        audio.tags.add(TRCK(encoding=3, text=str(track_number)))
     if cover_bytes:
         audio.tags.add(
             APIC(
@@ -418,12 +422,19 @@ def read_id3_tags(path: Path | str) -> dict[str, Any]:
         "album": "",
         "year": None,
         "genre": "",
+        "track_number": None,
         "duration_sec": 0,
     }
     try:
-        audio = MP3(path, ID3=ID3)
-        result["duration_sec"] = int(audio.info.length)
-        tags = audio.tags
+        if path.suffix.lower() == ".wav":
+            audio = WAVE(path)
+            info = audio.info
+            tags = audio.tags
+        else:
+            audio = MP3(path, ID3=ID3)
+            info = audio.info
+            tags = audio.tags
+        result["duration_sec"] = int(info.length)
         if tags:
             def text_of(frame_id: str) -> str:
                 frame = tags.get(frame_id)
@@ -433,6 +444,9 @@ def read_id3_tags(path: Path | str) -> dict[str, Any]:
             result["title"] = text_of("TIT2") or path.stem
             result["album"] = text_of("TALB")
             result["genre"] = text_of("TCON")
+            number_match = re.match(r"\d+", text_of("TRCK"))
+            if number_match:
+                result["track_number"] = int(number_match.group(0))
             year_match = re.match(r"\d{4}", text_of("TDRC"))
             if year_match:
                 result["year"] = int(year_match.group(0))
