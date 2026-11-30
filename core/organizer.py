@@ -228,14 +228,15 @@ def write_m3u8(
     for track in tracks:
         if track.file_path is None:
             continue
-        relative = Path(track.file_path).relative_to(base_dir) if _is_relative(
-            track.file_path, base_dir
-        ) else Path(track.file_path).name
+        if _is_relative(track.file_path, base_dir):
+            relative = Path(track.file_path).relative_to(base_dir).as_posix()
+        else:
+            relative = Path(track.file_path).name
         duration = int(track.duration_sec) if track.duration_sec else -1
         performer = track.artist or track.channel or "Unknown Artist"
         title = track.title or track.raw_title
         lines.append(f"#EXTINF:{duration},{performer} - {title}")
-        lines.append(relative.as_posix())
+        lines.append(relative)
     playlist_path.parent.mkdir(parents=True, exist_ok=True)
     playlist_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return playlist_path
