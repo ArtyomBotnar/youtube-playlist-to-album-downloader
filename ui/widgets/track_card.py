@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, Qt, QUrl, Signal
-from PySide6.QtGui import QDrag
+from PySide6.QtGui import QDrag, QImage, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
@@ -45,6 +45,12 @@ class TrackCard(QFrame):
         self.setAcceptDrops(True)
         self._drag_start = None
         self._updating = False
+
+        self.cover_label = QLabel()
+        self.cover_label.setObjectName("cover_label")
+        self.cover_label.setFixedSize(48, 48)
+        self.cover_label.setScaledContents(True)
+        self.cover_label.hide()
 
         self.play_button = QPushButton("▶")
         self.play_button.setFixedWidth(30)
@@ -110,11 +116,16 @@ class TrackCard(QFrame):
         bottom.addWidget(self.song_edit, 1)
         bottom.addWidget(self.tags_edit_btn)
 
-        root = QVBoxLayout(self)
+        content = QVBoxLayout()
+        content.setSpacing(4)
+        content.addLayout(top)
+        content.addLayout(bottom)
+
+        root = QHBoxLayout(self)
         root.setContentsMargins(6, 4, 6, 4)
-        root.setSpacing(4)
-        root.addLayout(top)
-        root.addLayout(bottom)
+        root.setSpacing(6)
+        root.addWidget(self.cover_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(content, 1)
 
         self.player.positionChanged.connect(self._on_position)
         self.player.durationChanged.connect(self._on_duration)
@@ -139,6 +150,25 @@ class TrackCard(QFrame):
             self.file_edit.setText(track.file_path.name if track.file_path else "")
         self._sync_file_editor()
         self._sync_tag_editor()
+        self._refresh_cover()
+
+    def _refresh_cover(self) -> None:
+        """Показывает встроенную обложку в левой части плитки."""
+        data = self.track.cover_bytes
+        image = QImage()
+        if not data or not image.loadFromData(data) or image.isNull():
+            self.cover_label.clear()
+            self.cover_label.hide()
+            return
+        pixmap = QPixmap.fromImage(image)
+        self.cover_label.setPixmap(
+            pixmap.scaled(
+                self.cover_label.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        self.cover_label.show()
 
     def set_swap_active(self, active: bool) -> None:
         self.swap_button.setChecked(active)

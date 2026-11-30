@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image  # noqa: E402
 from PySide6.QtCore import QMimeData, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
@@ -81,6 +83,28 @@ def test_track_card_editor_modes_and_signals(qapp) -> None:
     qapp.processEvents()
     assert tags == [(track, "Новый", "Трек")]
     assert card.artist_edit.isReadOnly()
+
+
+def test_track_card_shows_embedded_cover(qapp) -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (16, 16), (12, 34, 56)).save(buffer, format="PNG")
+    track = make_track(1)
+    track.cover_bytes = buffer.getvalue()
+    card = TrackCard(track, QMediaPlayer())
+    card.show()
+    qapp.processEvents()
+
+    assert card.cover_label.isVisible()
+    assert card.cover_label.size().width() == 48
+    pixmap = card.cover_label.pixmap()
+    assert pixmap is not None and not pixmap.isNull()
+
+    track.cover_bytes = None
+    card.refresh()
+    qapp.processEvents()
+    assert not card.cover_label.isVisible()
+    pixmap = card.cover_label.pixmap()
+    assert pixmap is None or pixmap.isNull()
 
 
 def test_track_panel_rebuild_and_drop_signal(qapp) -> None:

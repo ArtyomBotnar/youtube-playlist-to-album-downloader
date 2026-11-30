@@ -84,6 +84,7 @@ class TrackItem:
     status: TrackStatus = TrackStatus.PENDING
     error: str = ""
     cover_url: str = ""
+    cover_bytes: bytes | None = None
     custom_filename: bool = False
 
     def __post_init__(self) -> None:

@@ -311,6 +311,7 @@ class MetadataEnricher:
         track.album = meta.album
         track.year = meta.year
         track.genre = meta.genre
+        track.cover_bytes = meta.cover_bytes
         track.file_path = target
         track.file_size_bytes = target.stat().st_size
         return track
@@ -453,3 +454,22 @@ def read_id3_tags(path: Path | str) -> dict[str, Any]:
     except Exception:
         pass
     return result
+
+
+def read_cover_bytes(path: Path | str) -> bytes | None:
+    """Возвращает встроенную в аудиофайл обложку (APIC), если она есть."""
+    path = Path(path)
+    try:
+        if path.suffix.lower() == ".wav":
+            tags = WAVE(path).tags
+        else:
+            tags = MP3(path, ID3=ID3).tags
+        if tags is None:
+            return None
+        for frame in tags.getall("APIC"):
+            data = getattr(frame, "data", None)
+            if data:
+                return bytes(data)
+    except Exception:
+        return None
+    return None

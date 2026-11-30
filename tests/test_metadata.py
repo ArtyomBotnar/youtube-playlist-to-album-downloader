@@ -17,6 +17,7 @@ from core.metadata import (
     clean_title,
     detect_ollama,
     process_cover,
+    read_cover_bytes,
     read_id3_tags,
     sanitize_filename,
     write_id3_tags,
@@ -190,6 +191,8 @@ def test_write_and_read_id3(silent_mp3: Path) -> None:
     assert tags["year"] == 1999
     assert tags["genre"] == "Pop"
     assert tags["duration_sec"] > 0
+    assert cover
+    assert read_cover_bytes(silent_mp3) == cover
 
 
 def test_finalize_renames_and_tags(

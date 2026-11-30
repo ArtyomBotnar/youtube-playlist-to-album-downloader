@@ -10,6 +10,7 @@ from typing import Sequence
 from .metadata import (
     TrackMeta,
     build_filename,
+    read_cover_bytes,
     read_id3_tags,
     sanitize_filename,
     split_title,
@@ -85,6 +86,7 @@ def scan_directory(root: Path | str, config: AppConfig | None = None) -> list[Fo
                 file_path=path,
                 folder_name=name,
                 file_size_bytes=path.stat().st_size,
+                cover_bytes=read_cover_bytes(path),
                 status=TrackStatus.DONE,
             )
         )

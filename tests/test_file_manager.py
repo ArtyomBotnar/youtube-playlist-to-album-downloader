@@ -216,3 +216,12 @@ def test_group_fill_handles_empty_group() -> None:
     assert used == 0
     assert limit == 695.0
     assert not overflow
+
+
+def test_scan_directory_reads_embedded_cover(tmp_path: Path, source_mp3: Path) -> None:
+    path = copy_track(source_mp3, tmp_path / "01 - A - One.mp3", "A", "One")
+    cover = b"fake embedded cover"
+    write_id3_tags(path, artist="A", title="One", album="Album", cover_bytes=cover)
+
+    track = scan_directory(tmp_path)[0].tracks[0]
+    assert track.cover_bytes == cover
