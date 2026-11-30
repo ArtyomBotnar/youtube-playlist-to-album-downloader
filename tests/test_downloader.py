@@ -9,6 +9,7 @@ from core.downloader import (
     DownloadCancelled,
     DownloadProgress,
     YtDlpDownloader,
+    normalize_playlist_url,
     resolve_ffmpeg_path,
 )
 from core.models import ExportFormat, TrackItem, TrackStatus
@@ -27,6 +28,36 @@ def test_fetch_playlist_maps_entries(fake_ydl_factory) -> None:
     assert not tracks[2].is_available
     assert not tracks[2].is_selected
     assert fake_ydl_factory.calls[0].options["extract_flat"] is True
+
+
+def test_normalize_playlist_url() -> None:
+    playlist = "https://www.youtube.com/playlist?list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+    watch = (
+        "https://www.youtube.com/watch?v=CFhFyvk0yS8"
+        "&list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1&index=3"
+    )
+    assert normalize_playlist_url(playlist) == playlist
+    assert normalize_playlist_url(watch) == playlist
+    assert normalize_playlist_url(
+        "https://youtu.be/CFhFyvk0yS8?list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+    ) == playlist
+    assert normalize_playlist_url("https://example.com/watch?v=1&list=X") == (
+        "https://example.com/watch?v=1&list=X"
+    )
+    assert normalize_playlist_url("https://www.youtube.com/watch?v=onlyvideo") == (
+        "https://www.youtube.com/watch?v=onlyvideo"
+    )
+
+
+def test_fetch_playlist_normalizes_watch_url(fake_ydl_factory) -> None:
+    downloader = YtDlpDownloader(ydl_factory=fake_ydl_factory)
+    downloader.fetch_playlist(
+        "https://www.youtube.com/watch?v=CFhFyvk0yS8"
+        "&list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+    )
+    assert fake_ydl_factory.calls[0].requested_url == (
+        "https://www.youtube.com/playlist?list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+    )
 
 
 def test_cookie_options_prefer_file(tmp_path: Path, fake_ydl_factory) -> None:

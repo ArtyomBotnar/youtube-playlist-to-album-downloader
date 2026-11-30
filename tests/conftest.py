@@ -53,6 +53,7 @@ class FakeYdl:
         self.options = options
         self.entries: list[dict[str, Any] | None] = DEFAULT_ENTRIES
         self.fail_urls: set[str] = set()
+        self.requested_url: str | None = None
 
     def __enter__(self) -> "FakeYdl":
         return self
@@ -61,6 +62,7 @@ class FakeYdl:
         return False
 
     def extract_info(self, url: str, download: bool = False) -> dict[str, Any]:
+        self.requested_url = url
         if url in self.fail_urls:
             raise RuntimeError(f"не удалось скачать {url}")
 

@@ -9,6 +9,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
+from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import yt_dlp
 
@@ -25,6 +26,35 @@ class DownloadCancelled(DownloadError):
 
 class FFmpegNotFoundError(DownloadError):
     """Не найден исполняемый файл FFmpeg."""
+
+
+YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+}
+
+
+def normalize_playlist_url(url: str) -> str:
+    """Приводит watch-ссылку с `list=` к канонической ссылке на плейлист."""
+    raw = str(url or "").strip()
+    if not raw:
+        return raw
+    parts = urlsplit(raw)
+    if (parts.hostname or "").lower() not in YOUTUBE_HOSTS:
+        return raw
+    if parts.path.lower() == "/playlist":
+        return raw
+
+    playlist_ids = parse_qs(parts.query).get("list") or []
+    if not playlist_ids or not playlist_ids[0]:
+        return raw
+    playlist_id = quote(playlist_ids[0], safe="")
+    return urlunsplit(
+        ("https", "www.youtube.com", "/playlist", f"list={playlist_id}", "")
+    )
 
 
 @dataclass
@@ -135,7 +165,7 @@ class YtDlpDownloader:
             }
         )
         with self._ydl_factory(options) as ydl:
-            info = ydl.extract_info(url, download=False) or {}
+            info = ydl.extract_info(normalize_playlist_url(url), download=False) or {}
 
         entries: Iterable[dict[str, Any] | None] = info.get("entries") or []
         tracks: list[TrackItem] = []
