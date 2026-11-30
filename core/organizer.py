@@ -301,7 +301,8 @@ def write_cue(plan: DiscPlan, output_dir: Path | str, number: int) -> Path:
         )
         lines.append("    INDEX 01 00:00:00")
 
-    target = folder / f"Disc {number:02d}.cue"
+    cue_name = plan.name or f"Disc {number:02d}"
+    target = folder / f"{cue_name}.cue"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target

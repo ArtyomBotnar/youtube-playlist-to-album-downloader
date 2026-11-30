@@ -11,7 +11,13 @@ from PySide6.QtCore import QUrl  # noqa: E402
 
 from core.file_manager import scan_directory
 from core.metadata import OllamaStatus, read_id3_tags, write_id3_tags
-from core.models import AppConfig, FilenameBlock, FilenameBlockKind, TrackItem
+from core.models import (
+    AppConfig,
+    ExportFormat,
+    FilenameBlock,
+    FilenameBlockKind,
+    TrackItem,
+)
 from ui.main_window import MainWindow  # noqa: E402
 
 
@@ -177,6 +183,33 @@ def test_main_window_delete_reports_locked_file(
 
     assert file.exists()
     assert "Не удалось удалить файл" in window.status_label.text()
+
+
+def test_main_window_after_change_generates_cue_only_for_audio_cd(
+    window: MainWindow,
+    tmp_path: Path,
+    source_mp3: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "music"
+    copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    window.config.export_format = ExportFormat.AUDIOCD
+    window._on_folders_ready(scan_directory(root, window.config))
+
+    calls: list[bool] = []
+
+    def refresh(_groups, _root, _config, *, generate_cue: bool = False) -> list:
+        calls.append(generate_cue)
+        return []
+
+    monkeypatch.setattr("ui.main_window.file_manager.refresh_playlists", refresh)
+
+    window._after_file_change()
+    assert calls == [True]
+
+    window.config.export_format = ExportFormat.MP3
+    window._after_file_change()
+    assert calls == [True, False]
 
 
 def test_main_window_swap_moves_files_between_folders(

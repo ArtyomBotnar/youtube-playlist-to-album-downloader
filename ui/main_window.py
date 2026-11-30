@@ -488,7 +488,7 @@ class MainWindow(QMainWindow):
         exceeded, discs = audio_cd_exceeded(tracks)
         if not exceeded:
             plans = plan_discs(tracks, self.config)
-            return plans, (self.config.split_enabled and len(plans) > 1)
+            return plans, True
 
         box = QMessageBox(self)
         box.setWindowTitle("Audio CD: превышен лимит 80 минут")
@@ -511,10 +511,10 @@ class MainWindow(QMainWindow):
             return pack_by_duration(tracks), True
         if clicked is first_disc:
             self.config.split_enabled = False
-            return [DiscPlan(tracks=trim_to_duration(tracks))], False
+            return [DiscPlan(tracks=trim_to_duration(tracks))], True
         if clicked is add_all:
             self.config.split_enabled = False
-            return [DiscPlan(tracks=list(tracks))], False
+            return [DiscPlan(tracks=list(tracks))], True
         return None
 
     def _start_download(self, tracks: list[TrackItem]) -> None:
@@ -610,10 +610,7 @@ class MainWindow(QMainWindow):
         self._log(f"Не удалось просканировать папку: {message}")
 
     def _after_file_change(self) -> None:
-        generate_cue = (
-            self.config.export_format is ExportFormat.AUDIOCD
-            and any(group.name for group in self._groups)
-        )
+        generate_cue = self.config.export_format is ExportFormat.AUDIOCD
         for group in self._groups:
             group.overflow = file_manager.is_group_over_limit(group, self.config)
             header = self.track_panel.headers.get(group.name)

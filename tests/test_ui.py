@@ -206,14 +206,20 @@ def test_main_window_audiocd_over_limit_dialog(
         window._start_download(_long_tracks())
         worker = FakeDownloadWorker.created[-1]
         assert len(worker.kwargs["plans"]) == 1
-        assert worker.kwargs["generate_cue"] is False
+        assert worker.kwargs["generate_cue"] is True
         assert [item.index for item in worker.kwargs["plans"][0].tracks] == [1]
 
         FakeMessageBox.choice = "Добавить все"
         window._start_download(_long_tracks())
         worker = FakeDownloadWorker.created[-1]
         assert len(worker.kwargs["plans"][0].tracks) == 3
-        assert worker.kwargs["generate_cue"] is False
+        assert worker.kwargs["generate_cue"] is True
+
+        window.config.split_enabled = False
+        window._start_download(_long_tracks()[:1])
+        worker = FakeDownloadWorker.created[-1]
+        assert len(worker.kwargs["plans"]) == 1
+        assert worker.kwargs["generate_cue"] is True
     finally:
         window.close()
 
