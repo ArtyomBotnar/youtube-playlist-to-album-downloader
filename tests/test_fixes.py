@@ -14,7 +14,7 @@ import yt_dlp
 from PySide6.QtCore import QObject, Signal  # noqa: E402
 
 from core.downloader import YtDlpDownloader  # noqa: E402
-from core.file_manager import scan_directory  # noqa: E402
+from core.file_manager import scan_directory, swap_tracks  # noqa: E402
 from core.metadata import OllamaStatus  # noqa: E402
 from core.models import AppConfig, ExportFormat, TrackItem  # noqa: E402
 from core.organizer import DiscPlan  # noqa: E402
@@ -267,3 +267,26 @@ def test_scan_directory_handles_relative_output_dir(tmp_path: Path, silent_mp3: 
     assert len(groups) == 1
     assert len(groups[0].tracks) == 1
     assert groups[0].tracks[0].file_path.name == "01 - A - One.mp3"
+
+
+def test_swap_tracks_keep_correct_names_after_scan(tmp_path: Path, source_mp3: Path) -> None:
+    output = tmp_path / "music"
+    output.mkdir()
+    for index, (artist, title) in enumerate(
+        [("A", "One"), ("B", "Two"), ("C", "Three")], start=1
+    ):
+        path = output / f"{index:02d} - {artist} - {title}.mp3"
+        shutil.copy2(source_mp3, path)
+    config = AppConfig(output_dir=output)
+    groups = scan_directory(output, config)
+    group = groups[0]
+    first, middle, last = group.tracks
+
+    swap_tracks(first, last, config, groups)
+
+    assert [t.file_path.name for t in group.tracks] == [
+        "01 - C - Three.mp3",
+        "02 - B - Two.mp3",
+        "03 - A - One.mp3",
+    ]
+    assert middle.file_path.name == "02 - B - Two.mp3"

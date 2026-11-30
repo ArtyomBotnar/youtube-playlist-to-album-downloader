@@ -57,17 +57,27 @@ def scan_directory(root: Path | str, config: AppConfig | None = None) -> list[Fo
         name = "" if relative == Path(".") else relative.as_posix()
         group = groups.setdefault(name, FolderGroup(name=name, path=path.parent))
         info = read_id3_tags(path)
-        match = re.match(r"^(\d+)", path.stem)
-        index = info["track_number"] or (int(match.group(1)) if match else len(group.tracks) + 1)
+        stem = path.stem
+        stem_match = re.match(r"^(\d+)\s*[-_. ]+\s*(.+)$", stem)
+        raw_title = stem_match.group(2) if stem_match else stem
+        index = info["track_number"] or (
+            int(stem_match.group(1)) if stem_match else len(group.tracks) + 1
+        )
+        artist = info["artist"]
+        title = info["title"]
+        if not artist or not title or title == path.stem:
+            parsed_artist, parsed_title = split_title(raw_title, artist)
+            artist = artist or parsed_artist
+            title = parsed_title or title
         group.tracks.append(
             TrackItem(
                 id=str(path),
                 url=path.as_uri(),
                 index=index,
-                raw_title=path.stem,
-                channel=info["artist"],
-                artist=info["artist"],
-                title=info["title"],
+                raw_title=raw_title,
+                channel=artist,
+                artist=artist,
+                title=title,
                 album=info["album"],
                 year=info["year"],
                 genre=info["genre"],
@@ -237,7 +247,7 @@ def update_tags(
 
 def renumber_group(group: FolderGroup, config: AppConfig) -> None:
     """Пересчитывает номера и переименовывает файлы целой папки."""
-    tracks = sorted(group.tracks, key=lambda track: track.index)
+    tracks = list(group.tracks)
     for index, track in enumerate(tracks, start=1):
         track.index = index
     temporaries: list[tuple[TrackItem, Path]] = []
@@ -295,39 +305,55 @@ def swap_tracks(
     config: AppConfig,
     groups: Sequence[FolderGroup] | None = None,
 ) -> tuple[Path, Path]:
-    """Меняет файлы местами вместе с именами, номерами и папками."""
+    """Меняет треки местами (позиции/номера), переименовывая файлы по шаблону."""
     first_path, second_path = first.file_path, second.file_path
     if first_path is None or second_path is None:
         raise ValueError("Оба трека должны иметь файлы")
     if not first_path.exists() or not second_path.exists():
         raise FileNotFoundError("Один из файлов не найден")
 
-    first_temp = first_path.with_name(f"__swap_{uuid.uuid4().hex}{first_path.suffix}")
+    groups = list(groups or [])
+    first_group = next((g for g in groups if first in g.tracks), None)
+    second_group = next((g for g in groups if second in g.tracks), None)
+
+    if first_group is None or second_group is None:
+        # Без групп просто меняем порядок в пределах одного неизвестного каталога.
+        if first_path.parent != second_path.parent:
+            raise ValueError("Для межпапочного swap нужны группы")
+        first.index, second.index = second.index, first.index
+        renumber_group(FolderGroup(name=first.folder_name, path=first_path.parent, tracks=[second, first]), config)
+        return first.file_path, second.file_path  # type: ignore[return-value]
+
+    first_pos = first_group.tracks.index(first)
+    second_pos = second_group.tracks.index(second)
+
+    # Переставляем треки в группах.
+    first_group.tracks[first_pos], second_group.tracks[second_pos] = second, first
+
+    if first_group is second_group:
+        renumber_group(first_group, config)
+        return first.file_path, second.file_path  # type: ignore[return-value]
+
+    # Межпапочный swap: переносим физические файлы в каталоги целевых групп.
+    first_target_dir = Path(second_group.path)
+    second_target_dir = Path(first_group.path)
+    first_target_dir.mkdir(parents=True, exist_ok=True)
+    second_target_dir.mkdir(parents=True, exist_ok=True)
+
+    first_temp = first_target_dir / f"__swap_{uuid.uuid4().hex}{first_path.suffix}"
+    second_temp = second_target_dir / f"__swap_{uuid.uuid4().hex}{second_path.suffix}"
     first_path.replace(first_temp)
-    if second_path.exists():
-        second_path.replace(first_path)
-    first_temp.replace(second_path)
+    second_path.replace(second_temp)
 
-    first.file_path, second.file_path = second_path, first_path
-    first.folder_name, second.folder_name = second.folder_name, first.folder_name
-    first.index, second.index = second.index, first.index
+    # После обмена позициями first оказался в second_group, second - в first_group.
+    first.file_path = first_temp
+    second.file_path = second_temp
+    first.folder_name = second_group.name
+    second.folder_name = first_group.name
 
-    if groups:
-        first_group = next((g for g in groups if first in g.tracks), None)
-        second_group = next((g for g in groups if second in g.tracks), None)
-        if first_group and second_group and first_group is not second_group:
-            first_position = first_group.tracks.index(first)
-            second_position = second_group.tracks.index(second)
-            first_group.tracks[first_position] = second
-            second_group.tracks[second_position] = first
-        affected = [
-            group
-            for group in groups
-            if first in group.tracks or second in group.tracks
-        ]
-        for group in affected:
-            renumber_group(group, config)
-    return first.file_path, second.file_path
+    renumber_group(first_group, config)
+    renumber_group(second_group, config)
+    return first.file_path, second.file_path  # type: ignore[return-value]
 
 
 def move_track(
