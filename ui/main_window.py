@@ -35,6 +35,15 @@ from core.metadata import (
     create_llm_client,
 )
 from core.models import AppConfig, ExportFormat, SortMode, TrackItem
+from core.organizer import (
+    DiscPlan,
+    audio_cd_exceeded,
+    pack_by_duration,
+    plan_discs,
+    sort_tracks,
+    summary_text,
+    trim_to_duration,
+)
 from ui.cookies_dialog import CookiesDialog
 from ui.playlist_dialog import PlaylistSelectionDialog
 from ui.widgets.name_builder import NameBuilder
@@ -63,6 +72,7 @@ class MainWindow(QMainWindow):
         self.config_path = Path(config_path)
         self.cookies_path: Path | None = None
         self._tracks: list[TrackItem] = []
+        self._selected_tracks: list[TrackItem] = []
         self._selection_dialog: PlaylistSelectionDialog | None = None
         self._workers: list[object] = []
         self._active_worker: object | None = None
@@ -207,11 +217,7 @@ class MainWindow(QMainWindow):
         else:
             self.split_combo.setCurrentIndex(len(DISC_PRESETS))
             self.manual_split_spin.setValue(self.config.split_limit_mb)
-        self.manual_split_spin.setEnabled(
-            self.split_check.isChecked()
-            and self.split_combo.currentIndex() == len(DISC_PRESETS)
-        )
-        self.split_combo.setEnabled(self.split_check.isChecked())
+        self._update_format_controls()
 
         index = SORT_MODES.index(self.config.sort_mode)
         self.sort_combo.setCurrentIndex(index)
@@ -263,10 +269,36 @@ class MainWindow(QMainWindow):
         self.name_builder.set_extension(
             "mp3" if self.config.export_format is ExportFormat.MP3 else "wav"
         )
+        self._update_format_controls()
+        self._update_calculator()
         try:
             self.config.save(self.config_path)
         except OSError as exc:
             self._log(f"Не удалось сохранить настройки: {exc}")
+
+    def _update_format_controls(self) -> None:
+        """Audio CD фиксирует лимит в 80 минут и отключает выбор МБ."""
+        is_cd = self.config.export_format is ExportFormat.AUDIOCD
+        self.split_check.setEnabled(not is_cd)
+        self.split_combo.setEnabled(not is_cd and self.split_check.isChecked())
+        self.manual_split_spin.setEnabled(
+            not is_cd
+            and self.split_check.isChecked()
+            and self.split_combo.currentIndex() == len(DISC_PRESETS)
+        )
+
+    def _update_calculator(self) -> None:
+        tracks = self._selected_tracks
+        if not tracks:
+            self.calculator_label.setText(
+                "Калькулятор: выберите треки, чтобы увидеть прогноз объёма."
+            )
+            return
+        self.calculator_label.setText(summary_text(tracks, self.config))
+
+    def _on_selection_changed(self, tracks: list[TrackItem]) -> None:
+        self._selected_tracks = list(tracks)
+        self._update_calculator()
 
     def _on_template_changed(self, template: list) -> None:
         self.config.filename_template = list(template)
@@ -289,6 +321,8 @@ class MainWindow(QMainWindow):
             self._selection_dialog.deleteLater()
             self._selection_dialog = None
         self._tracks = []
+        self._selected_tracks = []
+        self._update_calculator()
 
     def _choose_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Папка сохранения")
@@ -408,24 +442,80 @@ class MainWindow(QMainWindow):
         self._tracks = tracks
         dialog = PlaylistSelectionDialog(tracks, self)
         dialog.download_requested.connect(self._start_download)
+        dialog.selection_changed.connect(self._on_selection_changed)
         self._selection_dialog = dialog
+        self._on_selection_changed(dialog.selected_tracks())
         self._set_busy(False, f"Найдено треков: {len(tracks)}")
         self._log(f"Получен список: {len(tracks)} треков")
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
 
+    def _audio_cd_plans(
+        self, tracks: list[TrackItem]
+    ) -> tuple[list[DiscPlan], bool] | None:
+        """Разрешает превышение 80 минут через диалог с тремя вариантами."""
+        exceeded, discs = audio_cd_exceeded(tracks)
+        if not exceeded:
+            plans = plan_discs(tracks, self.config)
+            return plans, (self.config.split_enabled and len(plans) > 1)
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Audio CD: превышен лимит 80 минут")
+        box.setText(
+            "Плейлист превышает допустимый объём Audio CD (80 мин). "
+            f"Для записи всего плейлиста понадобится {discs} дисков. "
+            "Создать альбомы для оставшихся дисков?"
+        )
+        albums = box.addButton("Создать альбомы", QMessageBox.AcceptRole)
+        first_disc = box.addButton(
+            "Добавить в альбом первые 80 минут", QMessageBox.ActionRole
+        )
+        add_all = box.addButton("Добавить все", QMessageBox.ActionRole)
+        box.addButton("Отмена", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+
+        if clicked is albums:
+            self.config.split_enabled = True
+            return pack_by_duration(tracks), True
+        if clicked is first_disc:
+            self.config.split_enabled = False
+            return [DiscPlan(tracks=trim_to_duration(tracks))], False
+        if clicked is add_all:
+            self.config.split_enabled = False
+            return [DiscPlan(tracks=list(tracks))], False
+        return None
+
     def _start_download(self, tracks: list[TrackItem]) -> None:
         if not tracks:
             return
         self._persist_settings()
+        ordered = sort_tracks(tracks, self.config.sort_mode)
+
+        if self.config.export_format is ExportFormat.AUDIOCD:
+            choice = self._audio_cd_plans(ordered)
+            if choice is None:
+                return
+            plans, generate_cue = choice
+        else:
+            plans = plan_discs(ordered, self.config)
+            generate_cue = False
+
+        try:
+            self.config.save(self.config_path)
+        except OSError as exc:
+            self._log(f"Не удалось сохранить настройки: {exc}")
+
         worker = DownloadWorker(
-            tracks=tracks,
+            tracks=ordered,
             output_dir=self.config.output_dir,
             export_format=self.config.export_format,
             downloader=self._make_downloader(),
             enricher=self._make_enricher(),
             config=self.config,
+            plans=plans,
+            generate_cue=generate_cue,
         )
         worker.progress.connect(self._on_progress)
         worker.track_done.connect(self._on_track_done)
@@ -434,7 +524,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(lambda: self._worker_finished(worker))
         self._workers.append(worker)
         self._active_worker = worker
-        self._set_busy(True, f"Скачиваем треков: {len(tracks)}")
+        self._set_busy(True, f"Скачиваем треков: {len(ordered)}")
         worker.start()
 
     def _on_progress(self, progress: DownloadProgress) -> None:

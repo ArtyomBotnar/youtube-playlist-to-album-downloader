@@ -20,6 +20,7 @@ class PlaylistSelectionDialog(QDialog):
     """Окно отбора. Экземпляр переиспользуется до смены ссылки на плейлист."""
 
     download_requested = Signal(list)
+    selection_changed = Signal(list)
 
     def __init__(self, tracks: list[TrackItem], parent=None) -> None:
         super().__init__(parent)
@@ -143,13 +144,19 @@ class PlaylistSelectionDialog(QDialog):
                 track = item.data(Qt.UserRole)
                 if track is not None:
                     track.is_selected = False
+        self.selection_changed.emit(self.selected_tracks())
 
-    def _accept_download(self) -> None:
+    def selected_tracks(self) -> list[TrackItem]:
+        """Возвращает отмеченные доступные треки в порядке плейлиста."""
         selected: list[TrackItem] = []
         for item in self._checked_items():
             track = item.data(Qt.UserRole)
             if track is not None:
                 selected.append(track)
+        return selected
+
+    def _accept_download(self) -> None:
+        selected = self.selected_tracks()
         if not selected:
             return
         self.download_requested.emit(selected)

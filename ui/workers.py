@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Sequence
 
@@ -15,6 +16,7 @@ from core.downloader import (
 )
 from core.metadata import MetadataEnricher, detect_ollama
 from core.models import AppConfig, ExportFormat, TrackItem
+from core.organizer import DiscPlan, generate_cue_files, generate_playlists
 
 
 class OllamaCheckWorker(QThread):
@@ -63,6 +65,8 @@ class DownloadWorker(QThread):
         downloader: YtDlpDownloader,
         enricher: MetadataEnricher,
         config: AppConfig,
+        plans: Sequence[DiscPlan] | None = None,
+        generate_cue: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -72,6 +76,12 @@ class DownloadWorker(QThread):
         self.downloader = downloader
         self.enricher = enricher
         self.config = config
+        self.plans = (
+            [DiscPlan(tracks=list(self.tracks))]
+            if plans is None
+            else [DiscPlan(p.name, list(p.tracks), p.limit_value, p.used_value) for p in plans]
+        )
+        self.generate_cue = generate_cue
         self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -80,28 +90,44 @@ class DownloadWorker(QThread):
     def _emit_progress(self, progress: DownloadProgress) -> None:
         self.progress.emit(progress)
 
-    def _handle_result(self, result: DownloadResult) -> None:
+    def _handle_result(self, result: DownloadResult, folder: Path) -> None:
         if result.path is None or not result.path.exists():
             return
-        track = self.enricher.finalize(
-            result, self.output_dir, self.config
-        )
+        track = self.enricher.finalize(result, folder, self.config)
+        track.folder_name = folder.name
         self.track_done.emit(track)
+
+    def _folder_for(self, plan: DiscPlan) -> Path:
+        return self.output_dir / plan.name if plan.name else self.output_dir
 
     def run(self) -> None:
         old_progress = self.downloader.progress_callback
         old_cancel = self.downloader.cancel_event
         self.downloader.progress_callback = self._emit_progress
         self.downloader.cancel_event = self._cancel_event
+        results: list[DownloadResult] = []
         try:
-            results = self.downloader.download_all(
-                self.tracks,
-                self.output_dir,
-                self.export_format,
-                on_result=self._handle_result,
-            )
-            if self._cancel_event.is_set():
-                return
+            for plan in self.plans:
+                folder = self._folder_for(plan)
+                if self.config.generate_m3u:
+                    folder.mkdir(parents=True, exist_ok=True)
+                on_result = partial(self._handle_result, folder=folder)
+                results.extend(
+                    self.downloader.download_all(
+                        plan.tracks,
+                        folder,
+                        self.export_format,
+                        on_result=on_result,
+                    )
+                )
+                if self._cancel_event.is_set():
+                    return
+
+            if self.config.generate_m3u:
+                generate_playlists(self.plans, self.output_dir)
+            if self.generate_cue:
+                generate_cue_files(self.plans, self.output_dir)
+
             done = sum(1 for result in results if not result.error)
             self.download_finished.emit(done, len(results))
         except Exception as exc:

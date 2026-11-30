@@ -81,6 +81,143 @@ def test_cookies_dialog_contains_security_warning(qapp) -> None:
     assert any("токен сессии" in text for text in labels)
 
 
+def test_selection_dialog_notifies_about_checkboxes(qapp) -> None:
+    dialog = PlaylistSelectionDialog(make_tracks())
+    received: list[list[TrackItem]] = []
+    dialog.selection_changed.connect(lambda items: received.append(items))
+
+    dialog.list_widget.item(1).setCheckState(Qt.Unchecked)
+    assert received
+    assert [track.id for track in received[-1]] == ["1"]
+    assert [track.id for track in dialog.selected_tracks()] == ["1"]
+
+
+class FakeMessageBox:
+    AcceptRole = 1
+    ActionRole = 2
+    RejectRole = 3
+    choice = "Создать альбомы"
+    texts: list[str] = []
+
+    def __init__(self, parent=None) -> None:
+        self.buttons: dict[str, object] = {}
+
+    def setWindowTitle(self, text: str) -> None:
+        self.title = text
+
+    def setText(self, text: str) -> None:
+        self.text = text
+        FakeMessageBox.texts.append(text)
+
+    def addButton(self, label: str, role: object) -> object:
+        button = object()
+        self.buttons[label] = button
+        return button
+
+    def exec(self) -> None:
+        return None
+
+    def clickedButton(self) -> object:
+        return self.buttons[FakeMessageBox.choice]
+
+
+class SignalStub:
+    def connect(self, *_args, **_kwargs) -> None:
+        return None
+
+
+class FakeDownloadWorker:
+    created: list["FakeDownloadWorker"] = []
+
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+        self.progress = SignalStub()
+        self.track_done = SignalStub()
+        self.download_finished = SignalStub()
+        self.failed = SignalStub()
+        self.finished = SignalStub()
+        FakeDownloadWorker.created.append(self)
+
+    def start(self) -> None:
+        return None
+
+
+def _long_tracks() -> list[TrackItem]:
+    return [
+        TrackItem(
+            id=str(index),
+            index=index,
+            raw_title=f"Artist {index} - Song {index}",
+            artist=f"Artist {index}",
+            title=f"Song {index}",
+            duration_sec=50 * 60,
+        )
+        for index in range(1, 4)
+    ]
+
+
+def test_main_window_calculator_and_audiocd_controls(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    window = MainWindow(AppConfig(), config_path=tmp_path / "config.json")
+    try:
+        window._on_ollama_status(OllamaStatus(False, []))
+        window._on_selection_changed(make_tracks()[:2])
+        assert "Общий размер" in window.calculator_label.text()
+
+        window.cd_radio.setChecked(True)
+        assert not window.split_check.isEnabled()
+        assert not window.split_combo.isEnabled()
+        assert not window.manual_split_spin.isEnabled()
+        assert "Общая длительность" in window.calculator_label.text()
+    finally:
+        window.close()
+
+
+def test_main_window_audiocd_over_limit_dialog(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    monkeypatch.setattr("ui.main_window.QMessageBox", FakeMessageBox)
+    monkeypatch.setattr("ui.main_window.DownloadWorker", FakeDownloadWorker)
+    FakeMessageBox.texts.clear()
+    FakeMessageBox.choice = "Создать альбомы"
+    FakeDownloadWorker.created.clear()
+
+    config = AppConfig(
+        export_format=ExportFormat.AUDIOCD, output_dir=tmp_path / "music"
+    )
+    window = MainWindow(config, config_path=tmp_path / "config.json")
+    try:
+        window._on_ollama_status(OllamaStatus(False, []))
+        window._start_download(_long_tracks())
+        assert FakeMessageBox.texts
+        assert "80 мин" in FakeMessageBox.texts[-1]
+        worker = FakeDownloadWorker.created[-1]
+        assert len(worker.kwargs["plans"]) == 3
+        assert worker.kwargs["generate_cue"] is True
+
+        FakeMessageBox.choice = "Добавить в альбом первые 80 минут"
+        window._start_download(_long_tracks())
+        worker = FakeDownloadWorker.created[-1]
+        assert len(worker.kwargs["plans"]) == 1
+        assert worker.kwargs["generate_cue"] is False
+        assert [item.index for item in worker.kwargs["plans"][0].tracks] == [1]
+
+        FakeMessageBox.choice = "Добавить все"
+        window._start_download(_long_tracks())
+        worker = FakeDownloadWorker.created[-1]
+        assert len(worker.kwargs["plans"][0].tracks) == 3
+        assert worker.kwargs["generate_cue"] is False
+    finally:
+        window.close()
+
+
 def test_main_window_persists_settings(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
