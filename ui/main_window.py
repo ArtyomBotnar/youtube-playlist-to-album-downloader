@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -166,11 +167,15 @@ class MainWindow(QMainWindow):
         root.addLayout(progress_row)
 
         self.log_toggle = QCheckBox("Показать лог выполнения")
+        self.log_toggle.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumHeight(140)
         self.log_view.hide()
-        root.addWidget(self.log_toggle)
+        log_row = QHBoxLayout()
+        log_row.addWidget(self.log_toggle)
+        log_row.addStretch(1)
+        root.addLayout(log_row)
         root.addWidget(self.log_view)
 
     def _sync_controls_from_config(self) -> None:

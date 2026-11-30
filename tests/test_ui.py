@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy  # noqa: E402
 
 from core.metadata import OllamaStatus  # noqa: E402
 from core.models import AppConfig, ExportFormat, TrackItem  # noqa: E402
@@ -107,6 +107,7 @@ def test_main_window_persists_settings(
         assert window.dir_edit.text() == str(tmp_path / "music")
         assert not window.ollama_check.isEnabled()
         assert not window.ollama_check.isChecked()
+        assert window.log_toggle.sizePolicy().horizontalPolicy() == QSizePolicy.Fixed
 
         window.cd_radio.setChecked(True)
         window.m3u_check.setChecked(False)
