@@ -2,27 +2,18 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy  # noqa: E402
+from PySide6.QtWidgets import QLabel, QSizePolicy  # noqa: E402
 
 from core.metadata import OllamaStatus  # noqa: E402
 from core.models import AppConfig, ExportFormat, TrackItem  # noqa: E402
 from ui.cookies_dialog import CookiesDialog  # noqa: E402
 from ui.main_window import MainWindow  # noqa: E402
 from ui.playlist_dialog import PlaylistSelectionDialog  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance() or QApplication([])
-    yield app
 
 
 def make_tracks() -> list[TrackItem]:

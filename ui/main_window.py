@@ -37,6 +37,7 @@ from core.metadata import (
 from core.models import AppConfig, ExportFormat, SortMode, TrackItem
 from ui.cookies_dialog import CookiesDialog
 from ui.playlist_dialog import PlaylistSelectionDialog
+from ui.widgets.name_builder import NameBuilder
 from ui.workers import (
     DownloadWorker,
     OllamaCheckWorker,
@@ -157,6 +158,18 @@ class MainWindow(QMainWindow):
         form.addRow("Калькулятор:", self.calculator_label)
         root.addWidget(settings)
 
+        name_group = QGroupBox("Конструктор шаблона имён")
+        name_layout = QVBoxLayout(name_group)
+        self.name_builder = NameBuilder(
+            self.config.filename_template,
+            self.config.separator,
+            extension=(
+                "mp3" if self.config.export_format is ExportFormat.MP3 else "wav"
+            ),
+        )
+        name_layout.addWidget(self.name_builder)
+        root.addWidget(name_group)
+
         progress_row = QHBoxLayout()
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -223,6 +236,8 @@ class MainWindow(QMainWindow):
         self.ollama_check.toggled.connect(self._persist_settings)
         self.ollama_model_combo.currentTextChanged.connect(self._persist_settings)
         self.log_toggle.toggled.connect(self.log_view.setVisible)
+        self.name_builder.template_changed.connect(self._on_template_changed)
+        self.name_builder.separator_changed.connect(self._on_separator_changed)
 
     # ------------------------------------------------------------ settings
 
@@ -245,10 +260,27 @@ class MainWindow(QMainWindow):
         )
         if self.ollama_model_combo.currentText():
             self.config.ollama_model = self.ollama_model_combo.currentText()
+        self.name_builder.set_extension(
+            "mp3" if self.config.export_format is ExportFormat.MP3 else "wav"
+        )
         try:
             self.config.save(self.config_path)
         except OSError as exc:
             self._log(f"Не удалось сохранить настройки: {exc}")
+
+    def _on_template_changed(self, template: list) -> None:
+        self.config.filename_template = list(template)
+        try:
+            self.config.save(self.config_path)
+        except OSError as exc:
+            self._log(f"Не удалось сохранить шаблон имён: {exc}")
+
+    def _on_separator_changed(self, separator: str) -> None:
+        self.config.separator = separator
+        try:
+            self.config.save(self.config_path)
+        except OSError as exc:
+            self._log(f"Не удалось сохранить разделитель: {exc}")
 
     def _on_url_changed(self) -> None:
         # Кэш диалога живёт до ввода нового URL.
