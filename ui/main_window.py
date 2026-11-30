@@ -210,10 +210,11 @@ class MainWindow(QMainWindow):
         files_group = QGroupBox(
             "Скачанные файлы (перетаскивайте плитки, чтобы изменить порядок или папку)"
         )
+        files_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         files_layout = QVBoxLayout(files_group)
         self.track_panel = TrackPanel(self.config)
         files_layout.addWidget(self.track_panel)
-        root.addWidget(files_group)
+        root.addWidget(files_group, 1)
 
     def _sync_controls_from_config(self) -> None:
         self.url_edit.setText(self.config.playlist_url)
