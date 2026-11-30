@@ -1,0 +1,314 @@
+"""Работа с yt-dlp: парсинг плейлиста, скачивание и конвертация в MP3/WAV."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
+
+import yt_dlp
+
+from .models import ExportFormat, TrackItem, TrackStatus
+
+
+class DownloadError(RuntimeError):
+    """Общая ошибка скачивания/конвертации."""
+
+
+class DownloadCancelled(DownloadError):
+    """Загрузка отменена пользователем."""
+
+
+class FFmpegNotFoundError(DownloadError):
+    """Не найден исполняемый файл FFmpeg."""
+
+
+@dataclass
+class DownloadProgress:
+    index: int
+    status: str
+    percent: float | None = None
+    downloaded_bytes: int = 0
+    total_bytes: int = 0
+    message: str = ""
+
+
+ProgressCallback = Callable[[DownloadProgress], None]
+
+
+@dataclass
+class DownloadResult:
+    """Результат одного трека: путь временного файла и сырые метаданные."""
+
+    track: TrackItem
+    path: Path | None = None
+    info: dict[str, Any] = field(default_factory=dict)
+    error: str = ""
+
+
+ResultCallback = Callable[[DownloadResult], None]
+
+
+def resolve_ffmpeg_path(
+    explicit: Path | str | None = None, app_dir: Path | str | None = None
+) -> str | None:
+    """Ищет FFmpeg: явный путь -> env -> PATH -> папка приложения."""
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+        return None
+
+    env_path = os.environ.get("FFMPEG_BINARY")
+    if env_path and Path(env_path).is_file():
+        return env_path
+
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+
+    if app_dir:
+        base = Path(app_dir)
+        for name in ("ffmpeg.exe", "ffmpeg", "bin/ffmpeg.exe", "bin/ffmpeg"):
+            candidate = base / name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _safe_stem(value: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", value)
+    return cleaned.strip().strip(".") or "track"
+
+
+class YtDlpDownloader:
+    """Инкапсулирует все обращения к yt-dlp и FFmpeg."""
+
+    def __init__(
+        self,
+        *,
+        cookiefile: Path | str | None = None,
+        cookiesfrombrowser: tuple[str, str | None] | None = None,
+        ffmpeg_path: Path | str | None = None,
+        progress_callback: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        ydl_factory: Callable[..., Any] = yt_dlp.YoutubeDL,
+    ) -> None:
+        self.cookiefile = Path(cookiefile) if cookiefile else None
+        self.cookiesfrombrowser = cookiesfrombrowser
+        self.ffmpeg_path = Path(ffmpeg_path) if ffmpeg_path else None
+        self.progress_callback = progress_callback
+        self.cancel_event = cancel_event
+        self._ydl_factory = ydl_factory
+
+    def _cookie_options(self) -> dict[str, Any]:
+        if self.cookiefile:
+            return {"cookiefile": str(self.cookiefile)}
+        if self.cookiesfrombrowser:
+            browser, profile = self.cookiesfrombrowser
+            return {"cookiesfrombrowser": (browser, profile)}
+        return {}
+
+    def _make_options(self, extra: dict[str, Any]) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            **self._cookie_options(),
+            **extra,
+        }
+        ffmpeg = resolve_ffmpeg_path(self.ffmpeg_path, Path.cwd())
+        if ffmpeg:
+            options["ffmpeg_location"] = ffmpeg
+        return options
+
+    def fetch_playlist(self, url: str) -> list[TrackItem]:
+        """Быстрый парсинг списка видео без скачивания аудио."""
+        options = self._make_options(
+            {
+                "extract_flat": True,
+                "skip_download": True,
+                "ignoreerrors": True,
+            }
+        )
+        with self._ydl_factory(options) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+
+        entries: Iterable[dict[str, Any] | None] = info.get("entries") or []
+        tracks: list[TrackItem] = []
+        for index, entry in enumerate(entries, start=1):
+            if not entry:
+                tracks.append(
+                    TrackItem(
+                        id=f"unavailable-{index:04d}",
+                        index=index,
+                        raw_title="[Удалённое видео — недоступно]",
+                        is_available=False,
+                        is_selected=False,
+                        status=TrackStatus.ERROR,
+                    )
+                )
+                continue
+
+            video_id = str(entry.get("id") or "")
+            video_url = entry.get("url") or (
+                f"https://www.youtube.com/watch?v={video_id}" if video_id else ""
+            )
+            availability = str(entry.get("availability") or "")
+            is_available = (
+                availability.lower() not in {"private", "unavailable", "removed"}
+                and not bool(entry.get("is_unavailable"))
+            )
+            duration = entry.get("duration") or 0
+            try:
+                duration_sec = int(duration)
+            except (TypeError, ValueError):
+                duration_sec = 0
+
+            tracks.append(
+                TrackItem(
+                    id=video_id,
+                    url=str(video_url),
+                    index=index,
+                    raw_title=str(entry.get("title") or f"Track {index}"),
+                    channel=str(
+                        entry.get("channel")
+                        or entry.get("uploader")
+                        or entry.get("channel_title")
+                        or ""
+                    ),
+                    duration_sec=duration_sec,
+                    is_available=is_available,
+                    is_selected=is_available,
+                    cover_url=str(entry.get("thumbnail") or ""),
+                )
+            )
+        return tracks
+
+    def download_track(
+        self,
+        track: TrackItem,
+        output_dir: Path | str,
+        export_format: ExportFormat = ExportFormat.MP3,
+    ) -> DownloadResult:
+        """Скачивает один трек во временный файл и возвращает сырые метаданные."""
+        if self.cancel_event and self.cancel_event.is_set():
+            raise DownloadCancelled("Загрузка отменена")
+
+        export_format = ExportFormat(export_format)
+        target_dir = Path(output_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        ffmpeg = resolve_ffmpeg_path(self.ffmpeg_path, Path.cwd())
+        if not ffmpeg:
+            raise FFmpegNotFoundError(
+                "FFmpeg не найден. Установите его или укажите путь в настройках."
+            )
+
+        stem = _safe_stem(f"temp_{track.index:04d}_{track.id[:8]}")
+        extension = "mp3" if export_format is ExportFormat.MP3 else "wav"
+        postprocessors: list[dict[str, Any]]
+        if export_format is ExportFormat.MP3:
+            postprocessors = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "320",
+                }
+            ]
+        else:
+            postprocessors = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "wav",
+                    "postprocessor_args": [
+                        "-acodec",
+                        "pcm_s16le",
+                        "-ar",
+                        "44100",
+                        "-ac",
+                        "2",
+                    ],
+                }
+            ]
+
+        def progress_hook(payload: dict[str, Any]) -> None:
+            if self.cancel_event and self.cancel_event.is_set():
+                raise DownloadCancelled(f"Загрузка трека #{track.index} отменена")
+            if self.progress_callback is None:
+                return
+            total = int(
+                payload.get("total_bytes")
+                or payload.get("total_bytes_estimate")
+                or 0
+            )
+            downloaded = int(payload.get("downloaded_bytes") or 0)
+            self.progress_callback(
+                DownloadProgress(
+                    index=track.index,
+                    status=str(payload.get("status") or ""),
+                    percent=(downloaded / total * 100.0) if total else None,
+                    downloaded_bytes=downloaded,
+                    total_bytes=total,
+                    message=str(payload.get("filename") or track.raw_title),
+                )
+            )
+
+        options = self._make_options(
+            {
+                "format": "bestaudio/best",
+                "outtmpl": str(target_dir / f"{stem}.%(ext)s"),
+                "postprocessors": postprocessors,
+                "progress_hooks": [progress_hook],
+            }
+        )
+
+        with self._ydl_factory(options) as ydl:
+            info = ydl.extract_info(track.url, download=True) or {}
+
+        return DownloadResult(
+            track=track,
+            path=target_dir / f"{stem}.{extension}",
+            info=info,
+        )
+
+    def download_all(
+        self,
+        tracks: Sequence[TrackItem],
+        output_dir: Path | str,
+        export_format: ExportFormat = ExportFormat.MP3,
+        on_result: ResultCallback | None = None,
+    ) -> list[DownloadResult]:
+        """Скачивает выбранные треки, изолируя ошибки каждого трека."""
+        results: list[DownloadResult] = []
+        for track in tracks:
+            if self.cancel_event and self.cancel_event.is_set():
+                break
+            if not track.is_available:
+                continue
+
+            track.status = TrackStatus.DOWNLOADING
+            try:
+                result = self.download_track(track, output_dir, export_format)
+            except Exception as exc:  # один плохой трек не должен рушить очередь
+                track.status = TrackStatus.ERROR
+                track.error = str(exc)
+                results.append(DownloadResult(track=track, error=str(exc)))
+                continue
+
+            if on_result:
+                try:
+                    on_result(result)
+                except Exception as exc:
+                    track.status = TrackStatus.ERROR
+                    track.error = str(exc)
+                    results.append(DownloadResult(track=track, error=str(exc), info=result.info))
+                    continue
+
+            track.status = TrackStatus.DONE
+            track.error = ""
+            results.append(result)
+        return results

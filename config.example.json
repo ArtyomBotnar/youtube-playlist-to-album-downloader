@@ -1,0 +1,22 @@
+{
+  "playlist_url": "https://www.youtube.com/playlist?list=REPLACE_ME",
+  "output_dir": "CD_Music",
+  "export_format": "mp3",
+  "split_enabled": false,
+  "split_limit_mb": 700,
+  "sort_mode": "playlist",
+  "use_ollama": true,
+  "ollama_model": "llama3",
+  "ollama_base_url": "http://localhost:11434/v1",
+  "llm_api_key": "not-needed",
+  "generate_m3u": true,
+  "filename_template": [
+    { "kind": "index", "text": "" },
+    { "kind": "artist", "text": "" },
+    { "kind": "title", "text": "" }
+  ],
+  "separator": " - ",
+  "ffmpeg_path": "",
+  "overwrite_existing": true,
+  "ask_before_delete": true
+}

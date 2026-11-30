@@ -1,0 +1,128 @@
+"""Тесты парсинга и скачивания с подменённым yt-dlp."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from core.downloader import (
+    DownloadCancelled,
+    DownloadProgress,
+    YtDlpDownloader,
+    resolve_ffmpeg_path,
+)
+from core.models import ExportFormat, TrackItem, TrackStatus
+
+
+def test_fetch_playlist_maps_entries(fake_ydl_factory) -> None:
+    downloader = YtDlpDownloader(ydl_factory=fake_ydl_factory)
+    tracks = downloader.fetch_playlist("https://youtube.com/playlist?list=test")
+
+    assert len(tracks) == 3
+    assert tracks[0].index == 1
+    assert tracks[0].id == "abc12345"
+    assert tracks[0].duration_sec == 287
+    assert tracks[0].is_available and tracks[0].is_selected
+    assert not tracks[1].is_available
+    assert not tracks[2].is_available
+    assert not tracks[2].is_selected
+    assert fake_ydl_factory.calls[0].options["extract_flat"] is True
+
+
+def test_cookie_options_prefer_file(tmp_path: Path, fake_ydl_factory) -> None:
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("Netscape HTTP Cookie File", encoding="utf-8")
+    downloader = YtDlpDownloader(
+        cookiefile=cookies,
+        cookiesfrombrowser=("chrome", None),
+        ydl_factory=fake_ydl_factory,
+    )
+    downloader.fetch_playlist("https://example.com")
+    options = fake_ydl_factory.calls[0].options
+    assert options["cookiefile"] == str(cookies)
+    assert "cookiesfrombrowser" not in options
+
+
+def test_download_track_mp3_options_and_progress(
+    tmp_path: Path, fake_ydl_factory, fake_ffmpeg: Path, sample_track: TrackItem
+) -> None:
+    seen: list[DownloadProgress] = []
+    downloader = YtDlpDownloader(
+        ffmpeg_path=fake_ffmpeg,
+        progress_callback=seen.append,
+        ydl_factory=fake_ydl_factory,
+    )
+    result = downloader.download_track(sample_track, tmp_path / "out")
+
+    options = fake_ydl_factory.calls[0].options
+    assert options["format"] == "bestaudio/best"
+    assert options["postprocessors"][0]["preferredquality"] == "320"
+    assert options["ffmpeg_location"] == str(fake_ffmpeg)
+    assert result.path == tmp_path / "out" / "temp_0003_abc12345.mp3"
+    assert result.path is not None and result.path.exists()
+    assert [item.status for item in seen] == ["downloading", "finished"]
+    assert seen[0].percent == 50.0
+
+
+def test_download_track_wav_options(
+    tmp_path: Path, fake_ydl_factory, fake_ffmpeg: Path, sample_track: TrackItem
+) -> None:
+    downloader = YtDlpDownloader(
+        ffmpeg_path=fake_ffmpeg, ydl_factory=fake_ydl_factory
+    )
+    result = downloader.download_track(
+        sample_track, tmp_path / "out", ExportFormat.AUDIOCD
+    )
+    postprocessor = fake_ydl_factory.calls[0].options["postprocessors"][0]
+    assert postprocessor["preferredcodec"] == "wav"
+    assert postprocessor["postprocessor_args"] == [
+        "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"
+    ]
+    assert result.path is not None and result.path.suffix == ".wav"
+
+
+def test_download_all_isolates_track_errors(
+    tmp_path: Path, fake_ydl_factory, fake_ffmpeg: Path
+) -> None:
+    tracks = [
+        TrackItem(id=f"track{i:02d}", url=f"https://example.com/{i}", index=i)
+        for i in (1, 2, 3)
+    ]
+    original_factory = fake_ydl_factory
+
+    def factory(options):
+        ydl = original_factory(options)
+        if "track02" in str(options.get("outtmpl")):
+            ydl.fail_urls.add("https://example.com/2")
+        return ydl
+
+    downloader = YtDlpDownloader(ffmpeg_path=fake_ffmpeg, ydl_factory=factory)
+    results = downloader.download_all(tracks, tmp_path)
+
+    assert [result.track.status for result in results] == [
+        TrackStatus.DONE,
+        TrackStatus.ERROR,
+        TrackStatus.DONE,
+    ]
+    assert "не удалось скачать" in results[1].error
+
+
+def test_cancel_event_stops_queue(
+    tmp_path: Path, fake_ydl_factory, fake_ffmpeg: Path
+) -> None:
+    event = threading.Event()
+    event.set()
+    track = TrackItem(id="abc12345", url="https://example.com", index=1)
+    downloader = YtDlpDownloader(
+        ffmpeg_path=fake_ffmpeg, cancel_event=event, ydl_factory=fake_ydl_factory
+    )
+    results = downloader.download_all([track], tmp_path)
+    assert results == []
+    assert track.status is TrackStatus.PENDING
+
+
+def test_resolve_ffmpeg_path_explicit(tmp_path: Path) -> None:
+    binary = tmp_path / "ffmpeg-custom"
+    binary.write_bytes(b"x")
+    assert resolve_ffmpeg_path(binary) == str(binary)
+    assert resolve_ffmpeg_path(tmp_path / "missing") is None

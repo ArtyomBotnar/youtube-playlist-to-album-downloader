@@ -1,0 +1,39 @@
+# --- Личные данные и авторизация (КРИТИЧНО) ---
+cookies.txt
+gemini.txt
+*.cookies
+.env
+config.json
+config.*.local.json
+tests/private/
+
+# --- Тесты ---
+.pytest_cache/
+
+# --- Скачанная музыка и временные файлы ---
+CD_Music/
+*.mp3
+*.m4a
+*.webm
+*.part
+*.ytdl
+temp_*
+
+# --- Python и виртуальные окружения ---
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# --- Сборка приложений (PyInstaller / Nuitka) ---
+build/
+dist/
+*.spec
+
+# --- Системные файлы и IDE ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
