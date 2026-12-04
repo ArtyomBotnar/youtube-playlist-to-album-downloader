@@ -6,7 +6,7 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image  # noqa: E402
-from PySide6.QtCore import QMimeData, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
 
@@ -143,3 +143,23 @@ def test_track_panel_rebuild_and_drop_signal(qapp) -> None:
     panel.set_swap_source("track-1")
     assert panel.cards["track-1"].swap_button.isChecked()
     assert not panel.cards["track-2"].swap_button.isChecked()
+
+
+def test_stop_playback_recreates_player_and_releases_file(
+    qapp, tmp_path: Path, source_mp3: Path
+) -> None:
+    panel = TrackPanel(AppConfig())
+    track = make_track(1)
+    track.file_path = source_mp3
+    panel.rebuild([FolderGroup(name="", path=tmp_path, tracks=[track])])
+    card = panel.cards[track.id]
+    old_player = panel.player
+
+    panel.player.setSource(QUrl.fromLocalFile(str(source_mp3)))
+    panel.stop_playback()
+
+    assert panel.player is not old_player
+    assert card.player is panel.player
+    assert panel.player.source() == QUrl()
+    source_mp3.unlink()
+    assert not source_mp3.exists()

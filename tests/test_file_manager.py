@@ -5,6 +5,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pytest
+
+from core import file_manager
 from core.file_manager import (
     delete_track,
     group_fill,
@@ -228,3 +231,35 @@ def test_scan_directory_reads_embedded_cover(tmp_path: Path, source_mp3: Path) -
 
     track = scan_directory(tmp_path)[0].tracks[0]
     assert track.cover_bytes == cover
+
+
+def test_file_operation_retries_transient_permission_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(file_manager, "FILE_OP_RETRY_DELAY_SEC", 0)
+    attempts: list[int] = []
+
+    def flaky() -> str:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise PermissionError("file is locked")
+        return "ok"
+
+    assert file_manager._retry_file_operation(flaky) == "ok"
+    assert len(attempts) == 3
+
+
+def test_file_operation_reports_permanent_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(file_manager, "FILE_OP_RETRY_DELAY_SEC", 0)
+    monkeypatch.setattr(file_manager, "FILE_OP_RETRY_ATTEMPTS", 3)
+    attempts: list[int] = []
+
+    def locked() -> None:
+        attempts.append(1)
+        raise PermissionError("file is locked")
+
+    with pytest.raises(PermissionError):
+        file_manager._retry_file_operation(locked)
+    assert len(attempts) == 3

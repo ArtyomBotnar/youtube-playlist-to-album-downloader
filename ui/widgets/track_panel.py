@@ -84,9 +84,28 @@ class TrackPanel(QWidget):
         self.layout.addStretch(1)
 
     def stop_playback(self) -> None:
-        """Освобождает аудиофайл перед удалением/переименованием на Windows."""
-        self.player.stop()
-        self.player.setSource(QUrl())
+        """Останавливает воспроизведение и гарантированно освобождает файл.
+
+        Qt/FFmpeg на Windows иногда держит открытый дескриптор даже после
+        ``setSource(QUrl())``, поэтому плеер пересоздаётся: старый объект
+        уничтожается и закрывает файл.
+        """
+        old_player = self.player
+        old_player.stop()
+        old_player.setSource(QUrl())
+        old_player.setAudioOutput(None)
+
+        new_player = QMediaPlayer()
+        new_player.setAudioOutput(self.audio_output)
+        self.player = new_player
+        for card in self.cards.values():
+            card.bind_player(new_player)
+
+        try:
+            import shiboken6
+        except ImportError:  # pragma: no cover - shiboken всегда есть в PySide6
+            return
+        shiboken6.delete(old_player)
 
     def find_track(self, track_id: str) -> TrackItem | None:
         for group in self.groups:

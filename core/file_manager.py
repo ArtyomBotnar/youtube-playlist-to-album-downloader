@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import re
+import time
 import uuid
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence, TypeVar
 
 from .metadata import (
     TrackMeta,
@@ -28,6 +30,41 @@ from .organizer import (
 )
 
 AUDIO_EXTENSIONS = {".mp3", ".wav"}
+
+# Windows может не сразу отпустить файл после остановки QMediaPlayer или
+# другого процесса: делаем несколько коротких повторов файловых операций.
+FILE_OP_RETRY_ATTEMPTS = 8
+FILE_OP_RETRY_DELAY_SEC = 0.1
+
+T = TypeVar("T")
+
+
+def _is_transient_file_lock(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) or exc.errno in {
+        errno.EACCES,
+        errno.EPERM,
+        errno.EBUSY,
+    }
+
+
+def _retry_file_operation(operation: Callable[[], T]) -> T:
+    """Повторяет операцию, если файл временно занят другим процессом."""
+    for attempt in range(FILE_OP_RETRY_ATTEMPTS):
+        try:
+            return operation()
+        except OSError as exc:
+            if attempt == FILE_OP_RETRY_ATTEMPTS - 1 or not _is_transient_file_lock(exc):
+                raise
+            time.sleep(FILE_OP_RETRY_DELAY_SEC)
+    raise RuntimeError("Файловая операция не выполнилась")
+
+
+def _replace_with_retry(source: Path, target: Path) -> None:
+    _retry_file_operation(lambda: source.replace(target))
+
+
+def _unlink_with_retry(path: Path) -> None:
+    _retry_file_operation(path.unlink)
 
 
 def _meta_from_track(track: TrackItem) -> TrackMeta:
@@ -184,7 +221,7 @@ def _free_path(path: Path, config: AppConfig) -> Path:
     if not path.exists():
         return path
     if config.overwrite_existing:
-        path.unlink()
+        _unlink_with_retry(path)
         return path
     stem, suffix = path.stem, path.suffix
     counter = 2
@@ -201,7 +238,7 @@ def rename_track(track: TrackItem, new_name: str, config: AppConfig) -> Path:
     suffix = track.file_path.suffix
     cleaned = sanitize_filename(Path(new_name).stem) or f"{track.index:02d} - Track"
     target = _free_path(track.file_path.with_name(cleaned + suffix), config)
-    track.file_path.replace(target)
+    _replace_with_retry(track.file_path, target)
     track.file_path = target
     track.custom_filename = True
     return target
@@ -215,7 +252,7 @@ def rename_to_template(track: TrackItem, config: AppConfig) -> Path:
     )
     if target == track.file_path:
         return target
-    track.file_path.replace(target)
+    _replace_with_retry(track.file_path, target)
     track.file_path = target
     return target
 
@@ -272,7 +309,7 @@ def renumber_group(group: FolderGroup, config: AppConfig) -> None:
         temporary = track.file_path.with_name(
             f"__renumber_{uuid.uuid4().hex}{track.file_path.suffix}"
         )
-        track.file_path.replace(temporary)
+        _replace_with_retry(track.file_path, temporary)
         temporaries.append((track, temporary))
 
     for track, temporary in temporaries:
@@ -283,12 +320,12 @@ def renumber_group(group: FolderGroup, config: AppConfig) -> None:
             cleaned = sanitize_filename(Path(desired_name).stem)
             target = temporary.parent / f"{cleaned}{temporary.suffix}"
             if target.exists():
-                target.unlink()
+                _unlink_with_retry(target)
         else:
             target = target_path(track, temporary.parent, config)
             if target.exists():
-                target.unlink()
-        temporary.replace(target)
+                _unlink_with_retry(target)
+        _replace_with_retry(temporary, target)
         track.file_path = target
         if target.suffix.lower() == ".mp3":
             write_id3_tags(
@@ -366,8 +403,8 @@ def swap_tracks(
 
     first_temp = first_target_dir / f"__swap_{uuid.uuid4().hex}{first_path.suffix}"
     second_temp = second_target_dir / f"__swap_{uuid.uuid4().hex}{second_path.suffix}"
-    first_path.replace(first_temp)
-    second_path.replace(second_temp)
+    _replace_with_retry(first_path, first_temp)
+    _replace_with_retry(second_path, second_temp)
 
     # После обмена позициями first оказался в second_group, second - в first_group.
     first.file_path = first_temp
@@ -411,7 +448,7 @@ def move_track(
     desired = target_path(track, target_dir, config)
     destination = desired if desired == track.file_path else _free_path(desired, config)
     if track.file_path is not None and track.file_path.exists() and destination != track.file_path:
-        track.file_path.replace(destination)
+        _replace_with_retry(track.file_path, destination)
     track.file_path = destination
     track.folder_name = target_group.name
     renumber_group(target_group, config)
@@ -428,7 +465,7 @@ def delete_track(
         if track not in group.tracks:
             continue
         if track.file_path is not None and track.file_path.exists():
-            track.file_path.unlink()
+            _unlink_with_retry(track.file_path)
         group.tracks.remove(track)
         for index, item in enumerate(group.tracks, start=1):
             item.index = index

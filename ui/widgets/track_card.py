@@ -180,6 +180,15 @@ class TrackCard(QFrame):
 
     # ------------------------------------------------------------ player
 
+    def bind_player(self, player: QMediaPlayer) -> None:
+        """Переключает плитку на новый общий плеер после его пересоздания."""
+        if player is self.player:
+            return
+        self.player = player
+        player.positionChanged.connect(self._on_position)
+        player.durationChanged.connect(self._on_duration)
+        player.sourceChanged.connect(self._on_external_source)
+
     def _url(self) -> QUrl:
         return QUrl.fromLocalFile(str(self.track.file_path or ""))
 
