@@ -10,8 +10,16 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
+)
+
+from core import secure_cookies
+
+DELETE_WARNING = (
+    "В целях безопасности файл, содержащий cookies будет удалён "
+    "после импорта в приложение."
 )
 
 
@@ -41,12 +49,14 @@ class CookiesDialog(QDialog):
             "3. Экспортируйте куки в формате Netscape и сохраните файл cookies.txt.\n\n"
             "После обновления страницы YouTube или повторного входа в аккаунт "
             "токен сессии обновляется: ранее выгруженный файл становится "
-            "неактуальным. Повторите экспорт."
+            "неактуальным. Повторите экспорт.\n\n"
+            "После импорта исходный файл будет удалён с компьютера "
+            "без возможности восстановления."
         )
         instructions.setWordWrap(True)
 
         self.status_label = QLabel(
-            f"Сейчас подключён: {Path(current_path).name}"
+            "Сейчас подключён: cookies импортированы"
             if current_path
             else "Сейчас подключён: файл не задан"
         )
@@ -73,6 +83,8 @@ class CookiesDialog(QDialog):
         close_button.clicked.connect(self.reject)
 
     def _choose_file(self) -> None:
+        if not self._confirm_deletion():
+            return
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Выбрать cookies.txt",
@@ -81,9 +93,28 @@ class CookiesDialog(QDialog):
         )
         if not path:
             return
-        self.status_label.setText(f"Сейчас подключён: {Path(path).name}")
-        self.cookies_selected.emit(path)
+        try:
+            imported = secure_cookies.import_cookies(path)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                "Ошибка импорта cookies",
+                f"Не удалось импортировать файл:\n{exc}",
+            )
+            return
+        self.status_label.setText("Сейчас подключён: cookies импортированы")
+        self.cookies_selected.emit(str(imported))
         self.accept()
+
+    def _confirm_deletion(self) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Импорт cookies")
+        box.setText(DELETE_WARNING)
+        proceed = box.addButton("Продолжить", QMessageBox.AcceptRole)
+        box.addButton("Отмена", QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is proceed
 
     def _detach(self) -> None:
         self.status_label.setText("Сейчас подключён: файл не задан")

@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import file_manager
+from core import file_manager, secure_cookies
 from core.downloader import DownloadProgress, YtDlpDownloader
 from core.metadata import (
     MetadataEnricher,
@@ -374,14 +374,21 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _set_cookies(self, path: str) -> None:
+        previous = self.cookies_path
         self.cookies_path = Path(path)
-        self.cookies_status.setText(f"Активны: {self.cookies_path.name}")
-        self._log(f"Подключены cookies: {self.cookies_path.name}")
+        if previous is not None and previous != self.cookies_path:
+            secure_cookies.forget_cookies(previous)
+        self.cookies_status.setText("Активны: cookies импортированы")
+        self._log(
+            "Cookies импортированы. Исходный файл удалён с компьютера, "
+            "временная копия будет удалена при выходе."
+        )
 
     def _clear_cookies(self) -> None:
+        secure_cookies.forget_cookies(self.cookies_path)
         self.cookies_path = None
         self.cookies_status.setText("Не заданы")
-        self._log("Cookies отключены")
+        self._log("Cookies отключены, временная копия удалена")
 
     # ------------------------------------------------------------- yt-dlp
 
@@ -857,4 +864,6 @@ class MainWindow(QMainWindow):
                 worker.cancel()  # type: ignore[attr-defined]
             if hasattr(worker, "isRunning") and worker.isRunning():  # type: ignore[attr-defined]
                 worker.wait(3000)  # type: ignore[attr-defined]
+        secure_cookies.forget_cookies(self.cookies_path)
+        self.cookies_path = None
         super().closeEvent(event)
