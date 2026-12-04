@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -211,10 +211,10 @@ class MainWindow(QMainWindow):
 
         self.log_toggle = QCheckBox("Показать лог выполнения")
         self.log_toggle.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.log_toggle.setChecked(True)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(140)
-        self.log_view.hide()
+        self.log_view.setMaximumHeight(200)
         log_row = QHBoxLayout()
         log_row.addWidget(self.log_toggle)
         log_row.addStretch(1)
@@ -677,7 +677,15 @@ class MainWindow(QMainWindow):
             self._log(f"Не удалось обновить плейлисты: {exc}")
         self._scan_output_dir()
 
+    def _release_files_for_edit(self, action: str) -> None:
+        """Останавливает мини-плеер, чтобы Windows отпустил файлы перед изменением."""
+        source = self.track_panel.player.source()
+        if not source.isEmpty():
+            self.track_panel.stop_playback()
+            self._log(f"Воспроизведение остановлено перед {action}: файлы освобождены.")
+
     def _on_tags_requested(self, track: TrackItem, artist: str, title: str) -> None:
+        self._release_files_for_edit("изменением тегов")
         try:
             file_manager.update_tags(track, artist, title, self.config)
         except (OSError, FileNotFoundError) as exc:
@@ -687,6 +695,7 @@ class MainWindow(QMainWindow):
         self._after_file_change()
 
     def _on_filename_requested(self, track: TrackItem, name: str) -> None:
+        self._release_files_for_edit("переименованием")
         try:
             file_manager.rename_track(track, name, self.config)
         except (OSError, FileNotFoundError) as exc:
@@ -717,13 +726,7 @@ class MainWindow(QMainWindow):
     def _on_delete_requested(self, track: TrackItem) -> None:
         if not self._confirm_delete(track):
             return
-        if (
-            track.file_path is not None
-            and self.track_panel.player.source()
-            == QUrl.fromLocalFile(str(track.file_path))
-        ):
-            # Windows держит файл открытым, пока QMediaPlayer не сбросит source.
-            self.track_panel.stop_playback()
+        self._release_files_for_edit("удалением")
         try:
             file_manager.delete_track(track, self._groups, self.config)
         except OSError as exc:
@@ -767,6 +770,7 @@ class MainWindow(QMainWindow):
             return
         if self._confirm_overflow_for_swap(first, track):
             return
+        self._release_files_for_edit("swap")
         try:
             file_manager.swap_tracks(first, track, self.config, self._groups)
         except (OSError, ValueError) as exc:
@@ -826,6 +830,7 @@ class MainWindow(QMainWindow):
         )
         if must_confirm and not self._confirm_overflow():
             return
+        self._release_files_for_edit("переносом")
         try:
             file_manager.move_track(
                 source,

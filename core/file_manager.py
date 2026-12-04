@@ -427,9 +427,9 @@ def delete_track(
     for group in groups:
         if track not in group.tracks:
             continue
-        group.tracks.remove(track)
         if track.file_path is not None and track.file_path.exists():
             track.file_path.unlink()
+        group.tracks.remove(track)
         for index, item in enumerate(group.tracks, start=1):
             item.index = index
         renumber_group(group, config)

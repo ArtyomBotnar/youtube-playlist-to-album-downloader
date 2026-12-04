@@ -201,6 +201,9 @@ def test_delete_track_and_refresh_playlists(
     delete_track(groups[0].tracks[0], groups, config)
     assert not first.exists()
     assert [track.index for track in groups[0].tracks] == [1]
+    assert [track.file_path.name for track in groups[0].tracks] == [
+        "01 - B - Two.mp3"
+    ]
     assert read_id3_tags(groups[0].tracks[0].file_path)["title"] == "Two"
 
     written = refresh_playlists(groups, tmp_path, config)

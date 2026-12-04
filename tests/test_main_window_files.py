@@ -119,6 +119,52 @@ def test_main_window_edits_tags_and_filename(
     assert "01 - A - One.mp3" not in playlist
 
 
+def test_main_window_stops_player_before_rename(
+    window: MainWindow, tmp_path: Path, source_mp3: Path
+) -> None:
+    root = tmp_path / "music"
+    file = copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    groups = scan_directory(root, window.config)
+    window._on_folders_ready(groups)
+    track = groups[0].tracks[0]
+
+    window.track_panel.player.setSource(QUrl.fromLocalFile(str(file)))
+    assert window.track_panel.player.source() == QUrl.fromLocalFile(str(file))
+
+    window._on_filename_requested(track, "renamed.mp3")
+
+    assert window.track_panel.player.source() == QUrl()
+    assert track.file_path.name == "renamed.mp3"
+    assert "Воспроизведение остановлено" in window.log_view.toPlainText()
+
+
+def test_main_window_delete_renumbers_remaining_files_and_releases_player(
+    window: MainWindow, tmp_path: Path, source_mp3: Path
+) -> None:
+    root = tmp_path / "music"
+    first_file = copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    second_file = copy_track(source_mp3, root / "02 - B - Two.mp3", "B", "Two")
+    groups = scan_directory(root, window.config)
+    window._on_folders_ready(groups)
+    DialogStub.choice = "Удалить"
+
+    # Плеер держит второй файл, который после удаления первого должен быть
+    # переименован из 02 в 01. Перед изменением файлов плеер надо остановить.
+    window.track_panel.player.setSource(QUrl.fromLocalFile(str(second_file)))
+    assert window.track_panel.player.source() == QUrl.fromLocalFile(str(second_file))
+
+    window._on_delete_requested(groups[0].tracks[0])
+
+    assert not first_file.exists()
+    assert window.track_panel.player.source() == QUrl()
+    remaining = groups[0].tracks
+    assert len(remaining) == 1
+    assert remaining[0].index == 1
+    assert remaining[0].file_path.name == "01 - B - Two.mp3"
+    assert remaining[0].file_path.exists()
+    assert not second_file.exists()
+
+
 def test_main_window_delete_dialog_and_checkbox(
     window: MainWindow, tmp_path: Path, source_mp3: Path, monkeypatch
 ) -> None:
@@ -226,8 +272,10 @@ def test_main_window_swap_moves_files_between_folders(
     assert window._swap_source == first.id
     assert window.track_panel.cards[first.id].swap_button.isChecked()
 
+    window.track_panel.player.setSource(QUrl.fromLocalFile(str(first.file_path)))
     window._on_swap_requested(second)
     assert window._swap_source is None
+    assert window.track_panel.player.source() == QUrl()
     assert first.folder_name == "Disc 01"
     assert second.folder_name == ""
     assert first.file_path.parent == root / "Disc 01"
@@ -253,8 +301,10 @@ def test_main_window_move_overflow_dialog(
     assert source in groups[0].tracks
     assert source.file_path.parent == root
 
+    window.track_panel.player.setSource(QUrl.fromLocalFile(str(source.file_path)))
     DialogStub.choice = "Игнорировать"
     window._on_move_requested(source.id, "group:Disc 01", False)
+    assert window.track_panel.player.source() == QUrl()
     assert source in groups[1].tracks
     assert source.file_path.parent == root / "Disc 01"
     assert "ffebee" in window.track_panel.headers["Disc 01"].styleSheet()

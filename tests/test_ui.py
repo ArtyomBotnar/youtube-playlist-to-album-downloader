@@ -243,6 +243,8 @@ def test_main_window_persists_settings(
         assert not window.ollama_check.isEnabled()
         assert not window.ollama_check.isChecked()
         assert window.log_toggle.sizePolicy().horizontalPolicy() == QSizePolicy.Fixed
+        assert window.log_toggle.isChecked()
+        assert not window.log_view.isHidden()
 
         window.cd_radio.setChecked(True)
         window.m3u_check.setChecked(False)
