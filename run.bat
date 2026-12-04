@@ -12,6 +12,9 @@ set "REQ_HASH_FILE=%VENV_DIR%\.requirements.sha256"
 
 rem Поддержка --setup-only: только подготовить окружение и выйти.
 set "APP_ARGS=%*"
+rem Если аргументов нет, set сбрасывает переменную; подставляем пробел,
+rem иначе подстановка %APP_ARGS:...% ниже ломает разбор if-блока.
+if not defined APP_ARGS set "APP_ARGS= "
 set "SETUP_ONLY=0"
 if not "%APP_ARGS:--setup-only=%"=="%APP_ARGS%" (
     set "SETUP_ONLY=1"
