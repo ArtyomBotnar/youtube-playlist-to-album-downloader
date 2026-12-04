@@ -2,6 +2,7 @@
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul 2>&1
 cd /d "%~dp0"
+title Подготовка запуска приложения. Подождите, пожалуйста
 
 set "APP_NAME=YouTube Playlist Downloader"
 set "VENV_DIR=.venv"
@@ -83,6 +84,7 @@ del /q "%TEMP%\ytpd_req_hash.txt" >nul 2>&1
 
 if "!NEED_INSTALL!"=="1" (
     echo [2/3] Устанавливаю зависимости из %REQ_FILE% ...
+    echo     Это может занять несколько минут: скачиваются библиотеки.
     "%VENV_PY%" -m pip install --upgrade pip --disable-pip-version-check
     "%VENV_PY%" -m pip install -r "%REQ_FILE%" --disable-pip-version-check
     if errorlevel 1 goto :fail
@@ -140,14 +142,18 @@ if "%SETUP_ONLY%"=="1" (
 
 echo.
 echo Запускаю приложение ...
+title %APP_NAME%
 "%VENV_PY%" main.py %APP_ARGS%
 set "APP_EXIT=%ERRORLEVEL%"
 
+title %APP_NAME% - приложение завершено
 if not "%APP_EXIT%"=="0" (
     echo.
     echo Приложение завершилось с кодом %APP_EXIT%.
-    pause
 )
+echo.
+echo Нажмите любую клавишу, чтобы закрыть окно ...
+pause >nul
 exit /b %APP_EXIT%
 
 :fail
