@@ -283,3 +283,18 @@ def test_main_window_blocks_reorder_without_index_first(
         "01 - A - One.mp3",
         "02 - B - Two.mp3",
     ]
+def test_main_window_logs_track_download_failure_and_ytdlp_hint(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ui.main_window.QMessageBox", DialogStub)
+    track = TrackItem(id="1", index=1, raw_title="A - B", artist="A", title="B")
+
+    window._on_track_download_failed(
+        track,
+        "ERROR: [youtube] h73KXh4RkjA: Requested format is not available. Use --list-formats",
+    )
+
+    log = window.log_view.toPlainText()
+    assert "A - B" in log
+    assert "Requested format is not available" in log
+    assert log.count("yt-dlp") >= 1

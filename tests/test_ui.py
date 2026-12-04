@@ -133,6 +133,7 @@ class FakeDownloadWorker:
         self.kwargs = kwargs
         self.progress = SignalStub()
         self.track_done = SignalStub()
+        self.track_failed = SignalStub()
         self.download_finished = SignalStub()
         self.failed = SignalStub()
         self.finished = SignalStub()

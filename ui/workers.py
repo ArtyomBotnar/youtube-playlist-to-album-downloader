@@ -72,6 +72,7 @@ class FolderScanWorker(QThread):
 class DownloadWorker(QThread):
     progress = Signal(object)
     track_done = Signal(object)
+    track_failed = Signal(object, str)
     download_finished = Signal(int, int)
     failed = Signal(str)
 
@@ -122,7 +123,9 @@ class DownloadWorker(QThread):
         self.progress.emit(progress)
 
     def _handle_result(self, result: DownloadResult, folder: Path) -> None:
-        if result.path is None or not result.path.exists():
+        if result.error or result.path is None or not result.path.exists():
+            if result.error:
+                self.track_failed.emit(result.track, result.error)
             return
         track = self.enricher.finalize(result, folder, self.config)
         if track.file_path is not None:

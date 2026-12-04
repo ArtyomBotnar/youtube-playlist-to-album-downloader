@@ -333,7 +333,13 @@ class YtDlpDownloader:
             except Exception as exc:  # один плохой трек не должен рушить очередь
                 track.status = TrackStatus.ERROR
                 track.error = str(exc)
-                results.append(DownloadResult(track=track, error=str(exc)))
+                result = DownloadResult(track=track, error=str(exc))
+                results.append(result)
+                if on_result:
+                    try:
+                        on_result(result)
+                    except Exception:
+                        pass
                 continue
 
             if on_result:
@@ -342,7 +348,13 @@ class YtDlpDownloader:
                 except Exception as exc:
                     track.status = TrackStatus.ERROR
                     track.error = str(exc)
-                    results.append(DownloadResult(track=track, error=str(exc), info=result.info))
+                    result = DownloadResult(track=track, error=str(exc), info=result.info)
+                    results.append(result)
+                    if on_result:
+                        try:
+                            on_result(result)
+                        except Exception:
+                            pass
                     continue
 
             track.status = TrackStatus.DONE

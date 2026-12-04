@@ -587,6 +587,7 @@ class MainWindow(QMainWindow):
         )
         worker.progress.connect(self._on_progress)
         worker.track_done.connect(self._on_track_done)
+        worker.track_failed.connect(self._on_track_download_failed)
         worker.download_finished.connect(self._on_download_finished)
         worker.failed.connect(self._on_worker_failed)
         worker.finished.connect(lambda: self._worker_finished(worker))
@@ -606,6 +607,17 @@ class MainWindow(QMainWindow):
     def _on_track_done(self, track: TrackItem) -> None:
         self._log(f"Сохранено: {track.display_name}")
         self.track_ready.emit(track)
+
+    def _on_track_download_failed(self, track: TrackItem, message: str) -> None:
+        text = str(message or "").strip() or "неизвестная ошибка"
+        self.status_label.setText(f"Ошибка: {track.display_name}")
+        self._log(f"Не удалось скачать {track.display_name}: {text}")
+        if "Requested format is not available" in text:
+            self._log(
+                "Подсказка: YouTube мог изменить форматы. Обновите yt-dlp. "
+                "Для собранного приложения пересоберите его; для запуска из исходников "
+                "используйте актуальный yt-dlp или перезапустите приложение."
+            )
 
     def _on_download_finished(self, done: int, total: int) -> None:
         self.progress_bar.setRange(0, 100)
