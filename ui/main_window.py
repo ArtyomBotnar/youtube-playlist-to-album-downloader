@@ -61,6 +61,7 @@ from ui.workers import (
     FolderScanWorker,
     OllamaCheckWorker,
     PlaylistFetchWorker,
+    YtDlpUpdateWorker,
 )
 
 SORT_MODES = [SortMode.PLAYLIST, SortMode.ALPHABET, SortMode.SMART_SHUFFLE]
@@ -76,6 +77,8 @@ class MainWindow(QMainWindow):
         config: AppConfig,
         config_path: Path | str = "config.json",
         parent=None,
+        *,
+        ytdlp_update_result: object | None = None,
     ) -> None:
         super().__init__(parent)
         self.config = config
@@ -88,6 +91,7 @@ class MainWindow(QMainWindow):
         self._active_worker: object | None = None
         self._groups: list[FolderGroup] = []
         self._swap_source: str | None = None
+        self._ytdlp_update_checked = False
 
         self.setWindowTitle("YouTube Playlist to Album Downloader")
         self.resize(1080, 760)
@@ -96,6 +100,9 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self._start_ollama_detection()
         self._scan_output_dir()
+        if ytdlp_update_result is not None:
+            self._ytdlp_update_checked = True
+            self._on_ytdlp_update_done(ytdlp_update_result)
 
     # ---------------------------------------------------------------- UI
 
@@ -375,6 +382,37 @@ class MainWindow(QMainWindow):
         self.cookies_path = None
         self.cookies_status.setText("Не заданы")
         self._log("Cookies отключены")
+
+    # ------------------------------------------------------------- yt-dlp
+
+    def _start_ytdlp_update_check(self) -> None:
+        if self._ytdlp_update_checked:
+            return
+        self._ytdlp_update_checked = True
+        self._log("Проверка обновлений yt-dlp...")
+        worker = YtDlpUpdateWorker()
+        worker.update_checked.connect(self._on_ytdlp_update_done)
+        worker.finished.connect(lambda: self._worker_finished(worker))
+        self._workers.append(worker)
+        worker.start()
+
+    def _on_ytdlp_update_done(self, result: object) -> None:
+        status = str(getattr(result, "status", ""))
+        installed = str(getattr(result, "installed", "") or "unknown")
+        latest = str(getattr(result, "latest", "") or "")
+        message = str(getattr(result, "message", "") or "")
+        if status == "updated":
+            text = f"yt-dlp обновлён: {installed}"
+            if latest and latest != installed:
+                text = f"yt-dlp обновлён: {installed} (актуальная {latest})"
+            self._log(text)
+        elif status == "up_to_date":
+            self._log(f"yt-dlp актуален: {installed}")
+        elif status == "skipped":
+            self._log(f"Проверка yt-dlp пропущена: {message or installed}")
+        else:
+            details = f": {message}" if message else ""
+            self._log(f"Не удалось обновить yt-dlp{details}")
 
     # -------------------------------------------------------------- Ollama
 

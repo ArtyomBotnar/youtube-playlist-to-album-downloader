@@ -14,6 +14,7 @@ from core.downloader import (
     DownloadResult,
     YtDlpDownloader,
 )
+from core.updater import check_and_update_ytdlp
 from core.file_manager import scan_directory, target_path
 from core.metadata import MetadataEnricher, detect_ollama
 from core.models import AppConfig, ExportFormat, TrackItem
@@ -171,3 +172,8 @@ class DownloadWorker(QThread):
         finally:
             self.downloader.progress_callback = old_progress
             self.downloader.cancel_event = old_cancel
+class YtDlpUpdateWorker(QThread):
+    update_checked = Signal(object)
+
+    def run(self) -> None:
+        self.update_checked.emit(check_and_update_ytdlp())
