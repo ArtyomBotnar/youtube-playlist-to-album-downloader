@@ -7,6 +7,7 @@ title Подготовка запуска приложения. Подождит
 set "APP_NAME=YouTube Playlist Downloader"
 set "VENV_DIR=.venv"
 set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
+set "VENV_PYW=%VENV_DIR%\Scripts\pythonw.exe"
 set "REQ_FILE=requirements.txt"
 set "REQ_HASH_FILE=%VENV_DIR%\.requirements.sha256"
 
@@ -20,6 +21,12 @@ if not "%APP_ARGS:--setup-only=%"=="%APP_ARGS%" (
     set "SETUP_ONLY=1"
     set "APP_ARGS=%APP_ARGS:--setup-only=%"
 )
+rem После удаления флага переменная могла стать пустой; снова подставляем
+rem пробел, чтобы подстановка %APP_ARGS:...% ниже не ломала разбор if.
+if not defined APP_ARGS set "APP_ARGS= "
+
+set "IS_CLI=0"
+if not "%APP_ARGS:--cli=%"=="%APP_ARGS%" set "IS_CLI=1"
 
 echo ==========================================
 echo   %APP_NAME%
@@ -143,21 +150,41 @@ if "%SETUP_ONLY%"=="1" (
     exit /b 0
 )
 
+if "%IS_CLI%"=="1" (
+    echo.
+    echo Запускаю приложение в консольном режиме ...
+    title %APP_NAME% - консольный режим
+    "%VENV_PY%" main.py %APP_ARGS%
+    set "APP_EXIT=!ERRORLEVEL!"
+    title %APP_NAME% - приложение завершено
+    if not "!APP_EXIT!"=="0" (
+        echo.
+        echo Приложение завершилось с кодом !APP_EXIT!.
+    )
+    echo.
+    echo Нажмите любую клавишу, чтобы закрыть окно ...
+    pause >nul
+    exit /b !APP_EXIT!
+)
+
 echo.
 echo Запускаю приложение ...
 title %APP_NAME%
-"%VENV_PY%" main.py %APP_ARGS%
-set "APP_EXIT=%ERRORLEVEL%"
-
-title %APP_NAME% - приложение завершено
-if not "%APP_EXIT%"=="0" (
-    echo.
-    echo Приложение завершилось с кодом %APP_EXIT%.
+if exist "%VENV_PYW%" (
+    start "" "%VENV_PYW%" main.py %APP_ARGS%
+) else (
+    start "" "%VENV_PY%" main.py %APP_ARGS%
 )
-echo.
-echo Нажмите любую клавишу, чтобы закрыть окно ...
-pause >nul
-exit /b %APP_EXIT%
+if errorlevel 1 (
+    echo.
+    echo [ОШИБКА] Не удалось запустить приложение.
+    pause
+    exit /b 1
+)
+
+echo Приложение запущено. Это окно закроется через 5 секунд ...
+timeout /t 5 /nobreak >nul
+exit /b 0
 
 :fail
 echo.
