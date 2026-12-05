@@ -10,6 +10,7 @@ import pytest
 from core import file_manager
 from core.file_manager import (
     delete_track,
+    directory_signature,
     group_fill,
     is_group_over_limit,
     move_track,
@@ -263,3 +264,28 @@ def test_file_operation_reports_permanent_lock(
     with pytest.raises(PermissionError):
         file_manager._retry_file_operation(locked)
     assert len(attempts) == 3
+
+
+def test_directory_signature_tracks_external_changes(
+    tmp_path: Path, source_mp3: Path
+) -> None:
+    import os
+
+    root = tmp_path / "music"
+    root.mkdir()
+    assert directory_signature(root) == ()
+
+    file = copy_track(source_mp3, root / "01 - A - One.mp3", "A", "One")
+    signature = directory_signature(root)
+    assert [entry[0] for entry in signature] == ["01 - A - One.mp3"]
+
+    mtime = signature[0][2]
+    os.utime(file, ns=(mtime + 1_000_000, mtime + 1_000_000))
+    assert directory_signature(root) != signature
+
+    file.unlink()
+    assert directory_signature(root) == ()
+
+
+def test_directory_signature_of_missing_folder_is_empty(tmp_path: Path) -> None:
+    assert directory_signature(tmp_path / "missing") == ()

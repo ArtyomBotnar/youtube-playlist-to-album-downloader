@@ -15,7 +15,7 @@ from core.downloader import (
     YtDlpDownloader,
 )
 from core.updater import check_and_update_ytdlp
-from core.file_manager import scan_directory, target_path
+from core.file_manager import directory_signature, scan_directory, target_path
 from core.metadata import MetadataEnricher, detect_ollama
 from core.models import AppConfig, ExportFormat, TrackItem
 from core.organizer import DiscPlan, generate_cue_files, generate_playlists
@@ -61,10 +61,30 @@ class FolderScanWorker(QThread):
         super().__init__(parent)
         self.root = Path(root)
         self.config = config
+        self.signature: tuple[tuple[str, int, int], ...] | None = None
 
     def run(self) -> None:
         try:
-            self.folders_ready.emit(scan_directory(self.root, self.config))
+            groups = scan_directory(self.root, self.config)
+            self.signature = directory_signature(self.root)
+            self.folders_ready.emit(groups)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class FolderSignatureWorker(QThread):
+    """Быстрая проверка изменений в папке без чтения тегов."""
+
+    signature_ready = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, root: Path | str, parent=None) -> None:
+        super().__init__(parent)
+        self.root = Path(root)
+
+    def run(self) -> None:
+        try:
+            self.signature_ready.emit(directory_signature(self.root))
         except Exception as exc:
             self.failed.emit(str(exc))
 

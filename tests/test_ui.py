@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, Qt, Signal  # noqa: E402
 from PySide6.QtWidgets import QLabel, QSizePolicy  # noqa: E402
 
 from core import secure_cookies  # noqa: E402
-from core.metadata import OllamaStatus  # noqa: E402
+from core.file_manager import directory_signature, scan_directory  # noqa: E402
+from core.metadata import OllamaStatus, write_id3_tags  # noqa: E402
 from core.models import AppConfig, ExportFormat, TrackItem  # noqa: E402
 from ui.cookies_dialog import DELETE_WARNING, CookiesDialog  # noqa: E402
 from ui.main_window import MainWindow  # noqa: E402
@@ -465,5 +467,96 @@ def test_main_window_files_panel_is_right_of_controls(qapp, tmp_path: Path) -> N
         assert window.main_splitter.indexOf(window.files_group) == 1
         left, right = window.main_splitter.sizes()
         assert right >= left
+    finally:
+        window.close()
+
+
+class SyncScanWorker(QObject):
+    folders_ready = Signal(list)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, root, config, parent=None) -> None:  # noqa: ANN001
+        super().__init__(parent)
+        self.root = Path(root)
+        self.config = config
+
+    def start(self) -> None:
+        self.folders_ready.emit(scan_directory(self.root, self.config))
+        self.finished.emit()
+
+    def isRunning(self) -> bool:
+        return False
+
+
+class SyncSignatureWorker(QObject):
+    signature_ready = Signal(object)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, root, parent=None) -> None:  # noqa: ANN001
+        super().__init__(parent)
+        self.root = Path(root)
+
+    def start(self) -> None:
+        self.signature_ready.emit(directory_signature(self.root))
+        self.finished.emit()
+
+    def isRunning(self) -> bool:
+        return False
+
+
+def test_main_window_rescans_folder_after_external_changes(
+    qapp,
+    tmp_path: Path,
+    source_mp3: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    monkeypatch.setattr("ui.main_window.FolderScanWorker", SyncScanWorker)
+    monkeypatch.setattr("ui.main_window.FolderSignatureWorker", SyncSignatureWorker)
+    root = tmp_path / "music"
+    root.mkdir()
+
+    window = MainWindow(AppConfig(output_dir=root), config_path=tmp_path / "config.json")
+    try:
+        assert window.track_panel.cards == {}
+
+        target = root / "01 - A - One.mp3"
+        shutil.copy2(source_mp3, target)
+        write_id3_tags(target, artist="External", title="Edit", album="Album")
+
+        window._refresh_saved_files()
+        assert len(window._groups) == 1
+        track = window._groups[0].tracks[0]
+        assert (track.artist, track.title) == ("External", "Edit")
+        assert len(window.track_panel.cards) == 1
+
+        card = next(iter(window.track_panel.cards.values()))
+        window._refresh_saved_files()
+        assert next(iter(window.track_panel.cards.values())) is card
+
+        target.unlink()
+        window._refresh_saved_files()
+        assert window.track_panel.cards == {}
+        assert window._groups == []
+    finally:
+        window.close()
+
+
+def test_main_window_schedules_refresh_when_activated(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    window = MainWindow(AppConfig(output_dir=tmp_path), config_path=tmp_path / "config.json")
+    try:
+        monkeypatch.setattr(window, "isActiveWindow", lambda: True)
+        window._refresh_timer.stop()
+        window.changeEvent(QEvent(QEvent.Type.ActivationChange))
+        assert window._refresh_timer.isActive()
     finally:
         window.close()

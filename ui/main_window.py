@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -62,6 +62,7 @@ from ui.widgets.track_panel import TrackPanel
 from ui.workers import (
     DownloadWorker,
     FolderScanWorker,
+    FolderSignatureWorker,
     OllamaCheckWorker,
     PlaylistFetchWorker,
     YtDlpUpdateWorker,
@@ -95,6 +96,13 @@ class MainWindow(QMainWindow):
         self._groups: list[FolderGroup] = []
         self._swap_source: str | None = None
         self._ytdlp_update_checked = False
+        self._scan_signature: tuple[tuple[str, int, int], ...] | None = None
+        self._scan_worker: object | None = None
+        self._signature_worker: object | None = None
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(300)
+        self._refresh_timer.timeout.connect(self._refresh_saved_files)
 
         self.setWindowTitle("YouTube Playlist to Album Downloader")
         self.resize(1440, 860)
@@ -681,16 +689,71 @@ class MainWindow(QMainWindow):
 
     def _scan_output_dir(self) -> None:
         worker = FolderScanWorker(self.config.output_dir, self.config)
-        worker.folders_ready.connect(self._on_folders_ready)
+        worker.folders_ready.connect(
+            lambda groups, w=worker: self._on_folders_ready(
+                groups, getattr(w, "signature", None)
+            )
+        )
         worker.failed.connect(self._on_scan_failed)
-        worker.finished.connect(lambda: self._worker_finished(worker))
+        worker.finished.connect(lambda: self._scan_worker_finished(worker))
         self._workers.append(worker)
+        self._scan_worker = worker
         worker.start()
 
-    def _on_folders_ready(self, groups: list[FolderGroup]) -> None:
+    def _scan_worker_finished(self, worker: object) -> None:
+        if self._scan_worker is worker:
+            self._scan_worker = None
+        self._worker_finished(worker)
+
+    def _refresh_saved_files(self) -> None:
+        """Проверяет папку на изменения, не читая теги без необходимости."""
+        if self._scan_worker is not None and getattr(
+            self._scan_worker, "isRunning", lambda: False
+        )():
+            return
+        if self._signature_worker is not None and getattr(
+            self._signature_worker, "isRunning", lambda: False
+        )():
+            return
+        if self._active_worker is not None and getattr(
+            self._active_worker, "isRunning", lambda: False
+        )():
+            return
+
+        worker = FolderSignatureWorker(self.config.output_dir)
+        worker.signature_ready.connect(self._on_signature_ready)
+        worker.failed.connect(self._on_signature_failed)
+        worker.finished.connect(lambda: self._signature_worker_finished(worker))
+        self._workers.append(worker)
+        self._signature_worker = worker
+        worker.start()
+
+    def _on_signature_ready(self, signature: tuple[tuple[str, int, int], ...]) -> None:
+        if signature == self._scan_signature:
+            return
+        self._scan_output_dir()
+
+    def _on_signature_failed(self, message: str) -> None:
+        self._log(f"Не удалось проверить изменения в папке: {message}")
+
+    def _signature_worker_finished(self, worker: object) -> None:
+        if self._signature_worker is worker:
+            self._signature_worker = None
+        self._worker_finished(worker)
+
+    def _on_folders_ready(
+        self,
+        groups: list[FolderGroup],
+        signature: tuple[tuple[str, int, int], ...] | None = None,
+    ) -> None:
         self._groups = groups
         self._swap_source = None
         self.track_panel.rebuild(groups)
+        self._scan_signature = (
+            signature
+            if signature is not None
+            else file_manager.directory_signature(self.config.output_dir)
+        )
         self._log(f"Сканирование папки: {sum(len(g.tracks) for g in groups)} файлов")
 
     def _on_scan_failed(self, message: str) -> None:
@@ -888,7 +951,17 @@ class MainWindow(QMainWindow):
         stamp = datetime.now().strftime("%H:%M:%S")
         self.log_view.appendPlainText(f"[{stamp}] {message}")
 
+    def changeEvent(self, event) -> None:  # noqa: ANN001 - Qt-сигнал
+        """При возврате фокуса проверяем, не изменилась ли папка с файлами."""
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and self.isActiveWindow()
+        ):
+            self._refresh_timer.start()
+
     def closeEvent(self, event) -> None:  # noqa: ANN001 - Qt-сигнал
+        self._refresh_timer.stop()
         for worker in list(self._workers):
             if hasattr(worker, "cancel"):
                 worker.cancel()  # type: ignore[attr-defined]

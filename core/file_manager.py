@@ -77,13 +77,40 @@ def _meta_from_track(track: TrackItem) -> TrackMeta:
     )
 
 
-def scan_directory(root: Path | str, config: AppConfig | None = None) -> list[FolderGroup]:
-    """Рекурсивно находит аудиофайлы и читает их теги и длительность."""
+def _resolve_root(root: Path | str) -> Path:
     base = Path(root).expanduser()
     if not base.is_absolute():
         base = (Path.cwd() / base).resolve()
     else:
         base = base.resolve()
+    return base
+
+
+def directory_signature(root: Path | str) -> tuple[tuple[str, int, int], ...]:
+    """Быстрый отпечаток аудиофайлов: путь, размер и время изменения.
+
+    Позволяет понять, менялась ли папка, не читая теги и обложки всех файлов.
+    """
+    base = _resolve_root(root)
+    if not base.is_dir():
+        return ()
+    entries: list[tuple[str, int, int]] = []
+    for path in base.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append(
+            (str(path.relative_to(base)), stat.st_size, stat.st_mtime_ns)
+        )
+    return tuple(sorted(entries))
+
+
+def scan_directory(root: Path | str, config: AppConfig | None = None) -> list[FolderGroup]:
+    """Рекурсивно находит аудиофайлы и читает их теги и длительность."""
+    base = _resolve_root(root)
     if not base.is_dir():
         return []
 
