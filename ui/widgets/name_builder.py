@@ -146,10 +146,12 @@ class NameBuilder(QWidget):
         separator_row.addWidget(self.separator_combo)
 
         self.preview_label = QLabel()
+        self.preview_label.setWordWrap(True)
         self.warning_label = QLabel(
             "⚠ Без блока «Номер» возможны конфликты одинаковых имён файлов и пропадёт "
             "возможность произвольной сортировки"
         )
+        self.warning_label.setWordWrap(True)
         self.warning_label.setStyleSheet("color: #b00020; font-weight: bold;")
         self.warning_label.hide()
 

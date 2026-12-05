@@ -455,3 +455,15 @@ def test_main_window_removes_cookie_copy_on_close(qapp, tmp_path: Path) -> None:
     window.close()
 
     assert not copy.exists()
+
+
+def test_main_window_files_panel_is_right_of_controls(qapp, tmp_path: Path) -> None:
+    window = MainWindow(AppConfig(), config_path=tmp_path / "config.json")
+    try:
+        assert window.main_splitter.orientation() == Qt.Orientation.Horizontal
+        assert window.main_splitter.indexOf(window.controls_scroll) == 0
+        assert window.main_splitter.indexOf(window.files_group) == 1
+        left, right = window.main_splitter.sizes()
+        assert right >= left
+    finally:
+        window.close()

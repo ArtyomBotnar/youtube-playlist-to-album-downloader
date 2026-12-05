@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -21,8 +22,10 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -94,7 +97,8 @@ class MainWindow(QMainWindow):
         self._ytdlp_update_checked = False
 
         self.setWindowTitle("YouTube Playlist to Album Downloader")
-        self.resize(1080, 760)
+        self.resize(1440, 860)
+        self.setMinimumSize(1140, 640)
         self._build_ui()
         self._sync_controls_from_config()
         self._connect_signals()
@@ -111,6 +115,18 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
 
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal, central)
+        self.main_splitter.setChildrenCollapsible(False)
+
+        controls = QWidget()
+        self.controls_scroll = QScrollArea()
+        self.controls_scroll.setWidgetResizable(True)
+        self.controls_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.controls_scroll.setMinimumWidth(560)
+        self.controls_scroll.setWidget(controls)
+        controls_layout = QVBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+
         url_row = QHBoxLayout()
         self.url_edit = QLineEdit()
         self.url_edit.setPlaceholderText("https://youtube.com/playlist?list=...")
@@ -119,13 +135,13 @@ class MainWindow(QMainWindow):
         url_row.addWidget(self.url_edit)
         url_row.addWidget(self.list_button)
         url_row.addWidget(self.start_button)
-        root.addLayout(url_row)
-        root.addWidget(
-            QLabel(
-                "Вставьте ссылку на плейлист или на видео из плейлиста. "
-                "Убедитесь, что плейлист общедоступен (или подключены cookies)."
-            )
+        controls_layout.addLayout(url_row)
+        self.hint_label = QLabel(
+            "Вставьте ссылку на плейлист или на видео из плейлиста. "
+            "Убедитесь, что плейлист общедоступен (или подключены cookies)."
         )
+        self.hint_label.setWordWrap(True)
+        controls_layout.addWidget(self.hint_label)
 
         dir_row = QHBoxLayout()
         self.dir_edit = QLineEdit()
@@ -137,10 +153,11 @@ class MainWindow(QMainWindow):
         dir_row.addWidget(self.choose_dir_button)
         dir_row.addWidget(self.cookies_button)
         dir_row.addWidget(self.cookies_status)
-        root.addLayout(dir_row)
+        controls_layout.addLayout(dir_row)
 
         settings = QGroupBox("Настройки экспорта и сортировки")
         form = QFormLayout(settings)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         format_row = QHBoxLayout()
         self.mp3_radio = QRadioButton("MP3 (320 kbps)")
@@ -148,9 +165,9 @@ class MainWindow(QMainWindow):
         self.m3u_check = QCheckBox("Генерировать .m3u8")
         format_row.addWidget(self.mp3_radio)
         format_row.addWidget(self.cd_radio)
-        format_row.addWidget(self.m3u_check)
         format_row.addStretch(1)
         form.addRow("Формат:", format_row)
+        form.addRow(self.m3u_check)
 
         split_row = QHBoxLayout()
         self.split_check = QCheckBox("Разделить по:")
@@ -161,10 +178,10 @@ class MainWindow(QMainWindow):
         self.manual_split_spin = QSpinBox()
         self.manual_split_spin.setRange(256, 100000)
         self.manual_split_spin.setSuffix(" МБ")
+        self.manual_split_spin.setToolTip("Минимальный размер: 256 МБ")
         split_row.addWidget(self.split_check)
         split_row.addWidget(self.split_combo)
         split_row.addWidget(self.manual_split_spin)
-        split_row.addWidget(QLabel("(мин. 256 МБ)"))
         split_row.addStretch(1)
         form.addRow("Разбивка:", split_row)
 
@@ -185,8 +202,9 @@ class MainWindow(QMainWindow):
         self.calculator_label = QLabel(
             "Калькулятор: выберите треки, чтобы увидеть прогноз объёма."
         )
+        self.calculator_label.setWordWrap(True)
         form.addRow("Калькулятор:", self.calculator_label)
-        root.addWidget(settings)
+        controls_layout.addWidget(settings)
 
         name_group = QGroupBox("Конструктор шаблона имён")
         name_layout = QVBoxLayout(name_group)
@@ -198,7 +216,7 @@ class MainWindow(QMainWindow):
             ),
         )
         name_layout.addWidget(self.name_builder)
-        root.addWidget(name_group)
+        controls_layout.addWidget(name_group)
 
         progress_row = QHBoxLayout()
         self.progress_bar = QProgressBar()
@@ -207,7 +225,7 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("Готов к работе")
         progress_row.addWidget(self.progress_bar)
         progress_row.addWidget(self.status_label)
-        root.addLayout(progress_row)
+        controls_layout.addLayout(progress_row)
 
         self.log_toggle = QCheckBox("Показать лог выполнения")
         self.log_toggle.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -218,17 +236,29 @@ class MainWindow(QMainWindow):
         log_row = QHBoxLayout()
         log_row.addWidget(self.log_toggle)
         log_row.addStretch(1)
-        root.addLayout(log_row)
-        root.addWidget(self.log_view)
+        controls_layout.addLayout(log_row)
+        controls_layout.addWidget(self.log_view)
+        controls_layout.addStretch(1)
 
-        files_group = QGroupBox(
-            "Скачанные файлы (перетаскивайте плитки, чтобы изменить порядок или папку)"
+        self.files_group = QGroupBox("Скачанные файлы")
+        self.files_group.setToolTip(
+            "Перетаскивайте плитки, чтобы изменить порядок или папку"
         )
-        files_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
-        files_layout = QVBoxLayout(files_group)
+        self.files_group.setSizePolicy(
+            QSizePolicy.Preferred, QSizePolicy.Expanding
+        )
+        self.files_group.setMinimumWidth(560)
+        files_layout = QVBoxLayout(self.files_group)
         self.track_panel = TrackPanel(self.config)
         files_layout.addWidget(self.track_panel)
-        root.addWidget(files_group, 1)
+
+        # Скачанные файлы — справа на всю высоту, настройки — слева.
+        self.main_splitter.addWidget(self.controls_scroll)
+        self.main_splitter.addWidget(self.files_group)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setSizes([700, 700])
+        root.addWidget(self.main_splitter, 1)
 
     def _sync_controls_from_config(self) -> None:
         self.url_edit.setText(self.config.playlist_url)
