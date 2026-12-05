@@ -13,7 +13,7 @@ from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
 from core.models import AppConfig, FolderGroup, TrackItem  # noqa: E402
 from ui.widgets.folder_header import FolderHeader  # noqa: E402
 from ui.widgets.track_card import (  # noqa: E402
-    MAX_CARD_WIDTH,
+    DEFAULT_CARD_WIDTH,
     MAX_FILE_DISPLAY_CHARS,
     MAX_TAG_DISPLAY_CHARS,
     TRACK_MIME,
@@ -228,7 +228,7 @@ def test_elide_to_width_keeps_text_with_ellipsis(qapp) -> None:
     assert elide_to_width("Текст", metrics, 0) == ""
 
 
-def test_track_card_is_bounded_and_fits_panel_buttons(qapp) -> None:
+def test_track_card_fits_panel_buttons_at_initial_width(qapp) -> None:
     panel = TrackPanel(AppConfig())
     panel.resize(saved_files_min_width(), 500)
     panel.show()
@@ -240,11 +240,33 @@ def test_track_card_is_bounded_and_fits_panel_buttons(qapp) -> None:
     qapp.processEvents()
 
     card = panel.cards[track.id]
-    assert card.width() <= MAX_CARD_WIDTH
-    assert saved_files_min_width() == MAX_CARD_WIDTH + 20
+    assert saved_files_min_width() == DEFAULT_CARD_WIDTH + 20
     assert not panel.scroll.horizontalScrollBar().isVisible()
     right_edge = card.delete_button.mapTo(
         card, card.delete_button.rect().bottomRight()
     ).x()
     assert right_edge <= card.width()
     assert card.file_label.text().endswith("...")
+
+
+def test_track_card_grows_with_panel_and_shows_more_text(qapp) -> None:
+    panel = TrackPanel(AppConfig())
+    panel.resize(saved_files_min_width(), 500)
+    panel.show()
+    qapp.processEvents()
+
+    track = make_track(1)
+    track.file_path = Path("/tmp") / ("F" * 120 + ".mp3")
+    panel.rebuild([FolderGroup(name="", path=Path("."), tracks=[track])])
+    qapp.processEvents()
+    card = panel.cards[track.id]
+    initial_width = card.width()
+    initial_chars = len(card.file_label.text())
+
+    panel.resize(saved_files_min_width() + 400, 500)
+    qapp.processEvents()
+
+    assert initial_width <= panel.width()
+    assert card.width() > initial_width
+    assert len(card.file_label.text()) > initial_chars
+    assert not panel.scroll.horizontalScrollBar().isVisible()

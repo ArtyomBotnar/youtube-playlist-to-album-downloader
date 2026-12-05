@@ -25,7 +25,7 @@ TRACK_MIME = "application/x-yt-track-id"
 MAX_FILE_DISPLAY_CHARS = 80
 MAX_TAG_DISPLAY_CHARS = 40
 ELLIPSIS = "..."
-MAX_CARD_WIDTH = 760
+DEFAULT_CARD_WIDTH = 760
 MIN_FILE_LABEL_WIDTH = 80
 MIN_TAG_LABEL_WIDTH = 60
 
@@ -61,12 +61,13 @@ def elide_to_width(text: str, metrics, width: int) -> str:  # noqa: ANN001
 
 
 def saved_files_min_width() -> int:
-    """Ширина панели, при которой плитка помещается целиком.
+    """Начальная ширина панели, при которой плитка помещается целиком.
 
-    Плитка ограничена ``MAX_CARD_WIDTH``; остальное — отступы, рамки и
-    вертикальная полоса прокрутки.
+    Плитка стартует с ``DEFAULT_CARD_WIDTH``, но при растягивании окна
+    расширяется вместе с панелью; остальное — отступы, рамки и полоса
+    прокрутки.
     """
-    return MAX_CARD_WIDTH + 20
+    return DEFAULT_CARD_WIDTH + 20
 
 
 class TrackCard(QFrame):
@@ -89,7 +90,6 @@ class TrackCard(QFrame):
         self.player = player
         self.setFrameShape(QFrame.StyledPanel)
         self.setAcceptDrops(True)
-        self.setMaximumWidth(MAX_CARD_WIDTH)
         self._drag_start = None
         self._updating = False
 
