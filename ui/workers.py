@@ -94,6 +94,7 @@ class DownloadWorker(QThread):
     track_done = Signal(object)
     track_failed = Signal(object, str)
     download_finished = Signal(int, int)
+    cancelled = Signal()
     failed = Signal(str)
 
     def __init__(
@@ -181,6 +182,7 @@ class DownloadWorker(QThread):
                     )
                 )
                 if self._cancel_event.is_set():
+                    self.cancelled.emit()
                     return
 
             if self.config.generate_m3u:

@@ -15,12 +15,58 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSlider,
+    QSizePolicy,
     QVBoxLayout,
 )
 
 from core.models import TrackItem
 
 TRACK_MIME = "application/x-yt-track-id"
+MAX_FILE_DISPLAY_CHARS = 80
+MAX_TAG_DISPLAY_CHARS = 40
+ELLIPSIS = "..."
+MAX_CARD_WIDTH = 760
+MIN_FILE_LABEL_WIDTH = 80
+MIN_TAG_LABEL_WIDTH = 60
+
+
+def shorten_text(text: str, limit: int) -> str:
+    """Обрезает текст до ``limit`` символов, добавляя троеточие в конце."""
+    value = str(text or "")
+    if limit <= 0 or len(value) <= limit:
+        return value
+    if limit <= len(ELLIPSIS):
+        return ELLIPSIS[:limit]
+    return value[: limit - len(ELLIPSIS)].rstrip() + ELLIPSIS
+
+
+def elide_to_width(text: str, metrics, width: int) -> str:  # noqa: ANN001
+    """Обрезает текст по ширине, чтобы он всегда заканчивался троеточием."""
+    value = str(text or "")
+    if not value or width <= 0:
+        return ""
+    if metrics.horizontalAdvance(value) <= width:
+        return value
+    available = width - metrics.horizontalAdvance(ELLIPSIS)
+    if available <= 0:
+        return ELLIPSIS
+    low, high = 0, len(value)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if metrics.horizontalAdvance(value[:middle]) <= available:
+            low = middle
+        else:
+            high = middle - 1
+    return value[:low].rstrip() + ELLIPSIS
+
+
+def saved_files_min_width() -> int:
+    """Ширина панели, при которой плитка помещается целиком.
+
+    Плитка ограничена ``MAX_CARD_WIDTH``; остальное — отступы, рамки и
+    вертикальная полоса прокрутки.
+    """
+    return MAX_CARD_WIDTH + 20
 
 
 class TrackCard(QFrame):
@@ -43,6 +89,7 @@ class TrackCard(QFrame):
         self.player = player
         self.setFrameShape(QFrame.StyledPanel)
         self.setAcceptDrops(True)
+        self.setMaximumWidth(MAX_CARD_WIDTH)
         self._drag_start = None
         self._updating = False
 
@@ -67,6 +114,10 @@ class TrackCard(QFrame):
 
         self.file_label = QLabel()
         self.file_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.file_label.setMinimumWidth(MIN_FILE_LABEL_WIDTH)
+        self.file_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.file_edit = QLineEdit()
         self.file_edit.hide()
         self.file_edit.editingFinished.connect(self._commit_filename)
@@ -82,17 +133,38 @@ class TrackCard(QFrame):
             lambda: self.delete_requested.emit(self.track)
         )
 
+        self.artist_label = QLabel()
+        self.song_label = QLabel()
+        self.artist_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.song_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.artist_label.setMinimumWidth(MIN_TAG_LABEL_WIDTH)
+        self.song_label.setMinimumWidth(MIN_TAG_LABEL_WIDTH)
+        self.artist_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.song_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.artist_edit = QLineEdit()
         self.song_edit = QLineEdit()
         self.artist_edit.setPlaceholderText("Исполнитель")
         self.song_edit.setPlaceholderText("Название трека")
         self.artist_edit.setReadOnly(True)
         self.song_edit.setReadOnly(True)
+        self.artist_edit.hide()
+        self.song_edit.hide()
         self.artist_edit.editingFinished.connect(self._commit_tags)
         self.song_edit.editingFinished.connect(self._commit_tags)
         self.tags_edit_btn = QPushButton("Редактировать")
         self.tags_edit_btn.setCheckable(True)
         self.tags_edit_btn.clicked.connect(self._toggle_tags_edit)
+
+        self._file_name = ""
+        self._file_text = ""
+        self._artist_value = ""
+        self._title_value = ""
+        self._artist_text = ""
+        self._title_text = ""
 
         # Совместимость со старым API тестов/кода.
         self.title_label = self.file_label
@@ -111,8 +183,10 @@ class TrackCard(QFrame):
         bottom = QHBoxLayout()
         bottom.setSpacing(6)
         bottom.addWidget(QLabel("Исполнитель:"))
+        bottom.addWidget(self.artist_label, 1)
         bottom.addWidget(self.artist_edit, 1)
         bottom.addWidget(QLabel("Название:"))
+        bottom.addWidget(self.song_label, 1)
         bottom.addWidget(self.song_edit, 1)
         bottom.addWidget(self.tags_edit_btn)
 
@@ -142,15 +216,56 @@ class TrackCard(QFrame):
             f"[{track.index:02d}] {seconds // 60:02d}:{seconds % 60:02d}"
         )
         file_name = track.file_path.name if track.file_path else track.display_name
-        self.file_label.setText(file_name)
+        self._file_name = file_name
+        self._file_text = shorten_text(file_name, MAX_FILE_DISPLAY_CHARS)
         self.file_label.setToolTip(file_name)
+        self._artist_value = track.artist or track.channel
+        self._title_value = track.title or track.raw_title
         with _blocked(self.artist_edit, self.song_edit, self.file_edit):
-            self.artist_edit.setText(track.artist or track.channel)
-            self.song_edit.setText(track.title or track.raw_title)
+            self.artist_edit.setText(self._artist_value)
+            self.song_edit.setText(self._title_value)
             self.file_edit.setText(track.file_path.name if track.file_path else "")
+        self._render_tag_display()
         self._sync_file_editor()
         self._sync_tag_editor()
         self._refresh_cover()
+
+    def _render_tag_display(self) -> None:
+        self._artist_text = shorten_text(self._artist_value, MAX_TAG_DISPLAY_CHARS)
+        self._title_text = shorten_text(self._title_value, MAX_TAG_DISPLAY_CHARS)
+        self.artist_label.setToolTip(self._artist_value)
+        self.song_label.setToolTip(self._title_value)
+        self._apply_display_texts()
+
+    def _apply_display_texts(self) -> None:
+        """Показывает усечённый текст, который всегда влезает в плитку."""
+        if not hasattr(self, "file_label"):
+            return
+        self.file_label.setText(
+            elide_to_width(
+                self._file_text,
+                self.file_label.fontMetrics(),
+                max(self.file_label.width() - 2, 0),
+            )
+        )
+        self.artist_label.setText(
+            elide_to_width(
+                self._artist_text,
+                self.artist_label.fontMetrics(),
+                max(self.artist_label.width() - 2, 0),
+            )
+        )
+        self.song_label.setText(
+            elide_to_width(
+                self._title_text,
+                self.song_label.fontMetrics(),
+                max(self.song_label.width() - 2, 0),
+            )
+        )
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt-событие
+        super().resizeEvent(event)
+        self._apply_display_texts()
 
     def _refresh_cover(self) -> None:
         """Показывает встроенную обложку в левой части плитки."""
@@ -230,7 +345,8 @@ class TrackCard(QFrame):
         self._sync_file_editor()
         if checked:
             self.file_edit.setFocus()
-            self.file_edit.selectAll()
+            self.file_edit.deselect()
+            self.file_edit.end(False)
 
     def _sync_file_editor(self) -> None:
         editing = self.file_edit_btn.isChecked()
@@ -244,20 +360,28 @@ class TrackCard(QFrame):
         self._sync_tag_editor()
         if checked:
             self.artist_edit.setFocus()
-            self.artist_edit.selectAll()
+            self.artist_edit.deselect()
+            self.artist_edit.end(False)
 
     def _sync_tag_editor(self) -> None:
         editing = self.tags_edit_btn.isChecked()
         self.artist_edit.setReadOnly(not editing)
         self.song_edit.setReadOnly(not editing)
+        self.artist_label.setVisible(not editing)
+        self.song_label.setVisible(not editing)
+        self.artist_edit.setVisible(editing)
+        self.song_edit.setVisible(editing)
         self.tags_edit_btn.setText("Сохранить" if editing else "Редактировать")
 
     def _commit_tags(self) -> None:
+        if self.artist_edit.isReadOnly():
+            return
         artist = self.artist_edit.text().strip()
         title = self.song_edit.text().strip()
-        if artist != (self.track.artist or self.track.channel) or title != (
-            self.track.title or self.track.raw_title
-        ):
+        if artist != self._artist_value or title != self._title_value:
+            self._artist_value = artist
+            self._title_value = title
+            self._render_tag_display()
             self.tags_requested.emit(self.track, artist, title)
         if self.tags_edit_btn.isChecked() and not self.artist_edit.hasFocus() and not self.song_edit.hasFocus():
             self.tags_edit_btn.setChecked(False)

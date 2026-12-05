@@ -400,6 +400,9 @@ class YtDlpDownloader:
             try:
                 result = self.download_track(track, output_dir, export_format)
             except Exception as exc:  # один плохой трек не должен рушить очередь
+                if self.cancel_event and self.cancel_event.is_set():
+                    track.status = TrackStatus.PENDING
+                    break
                 track.status = TrackStatus.ERROR
                 track.error = str(exc)
                 result = DownloadResult(track=track, error=str(exc))

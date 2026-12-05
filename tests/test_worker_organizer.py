@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.downloader import YtDlpDownloader
-from core.models import AppConfig, ExportFormat, TrackItem
+from core.models import AppConfig, ExportFormat, TrackItem, TrackStatus
 from core.organizer import pack_by_duration, pack_by_size
 from ui.workers import DownloadWorker
 
@@ -106,3 +106,35 @@ def test_worker_generates_cue_for_audio_cd(
     assert (config.output_dir / "Disc 01" / "Disc 01.cue").exists()
     assert (config.output_dir / "Disc 02" / "Disc 02.cue").exists()
     assert not (config.output_dir / "Playlist.m3u8").exists()
+
+
+def test_worker_cancel_emits_cancelled_without_finished(
+    qapp, tmp_path: Path, fake_ydl_factory, fake_ffmpeg: Path
+) -> None:
+    tracks = _tracks(2, 3)
+    config = AppConfig(output_dir=tmp_path / "music")
+    downloader = YtDlpDownloader(
+        ffmpeg_path=fake_ffmpeg, ydl_factory=fake_ydl_factory
+    )
+    worker = DownloadWorker(
+        tracks=tracks,
+        output_dir=config.output_dir,
+        export_format=ExportFormat.MP3,
+        downloader=downloader,
+        enricher=StubEnricher(),  # type: ignore[arg-type]
+        config=config,
+    )
+    finished: list[tuple[int, int]] = []
+    cancelled: list[bool] = []
+    worker.download_finished.connect(lambda done, total: finished.append((done, total)))
+    worker.cancelled.connect(lambda: cancelled.append(True))
+
+    worker.cancel()
+    worker.run()
+
+    assert cancelled == [True]
+    assert finished == []
+    assert [track.status for track in tracks] == [
+        TrackStatus.PENDING,
+        TrackStatus.PENDING,
+    ]

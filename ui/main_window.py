@@ -62,6 +62,7 @@ from core.organizer import (
 from ui.cookies_dialog import CookiesDialog
 from ui.playlist_dialog import PlaylistSelectionDialog
 from ui.widgets.name_builder import NameBuilder
+from ui.widgets.track_card import saved_files_min_width
 from ui.widgets.track_panel import TrackPanel
 from ui.workers import (
     DownloadWorker,
@@ -100,6 +101,9 @@ class MainWindow(QMainWindow):
         self._groups: list[FolderGroup] = []
         self._swap_source: str | None = None
         self._ytdlp_update_checked = False
+        self._download_total = 0
+        self._download_completed = 0
+        self._processed_track_ids: set[str] = set()
         self._scan_signature: tuple[tuple[str, int, int], ...] | None = None
         self._scan_worker: object | None = None
         self._signature_worker: object | None = None
@@ -134,7 +138,7 @@ class MainWindow(QMainWindow):
         self.controls_scroll = QScrollArea()
         self.controls_scroll.setWidgetResizable(True)
         self.controls_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.controls_scroll.setMinimumWidth(560)
+        self.controls_scroll.setMinimumWidth(600)
         self.controls_scroll.setWidget(controls)
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
@@ -234,10 +238,25 @@ class MainWindow(QMainWindow):
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
+        self.stop_button = QPushButton("Остановить")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self._stop_download)
         self.status_label = QLabel("Готов к работе")
-        progress_row.addWidget(self.progress_bar)
+        progress_row.addWidget(self.progress_bar, 1)
+        progress_row.addWidget(self.stop_button)
         progress_row.addWidget(self.status_label)
         controls_layout.addLayout(progress_row)
+
+        overall_row = QHBoxLayout()
+        self.overall_progress_bar = QProgressBar()
+        self.overall_progress_bar.setRange(0, 1)
+        self.overall_progress_bar.setValue(0)
+        self.overall_progress_bar.setTextVisible(False)
+        self.overall_label = QLabel("Треки: 0 / 0")
+        overall_row.addWidget(QLabel("Общий прогресс:"))
+        overall_row.addWidget(self.overall_progress_bar, 1)
+        overall_row.addWidget(self.overall_label)
+        controls_layout.addLayout(overall_row)
 
         self.log_toggle = QCheckBox("Показать лог выполнения")
         self.log_toggle.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
@@ -259,7 +278,8 @@ class MainWindow(QMainWindow):
         self.files_group.setSizePolicy(
             QSizePolicy.Preferred, QSizePolicy.Expanding
         )
-        self.files_group.setMinimumWidth(560)
+        files_width = saved_files_min_width()
+        self.files_group.setMinimumWidth(files_width)
         files_layout = QVBoxLayout(self.files_group)
         self.track_panel = TrackPanel(self.config)
         files_layout.addWidget(self.track_panel)
@@ -269,7 +289,7 @@ class MainWindow(QMainWindow):
         self.main_splitter.addWidget(self.files_group)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([700, 700])
+        self.main_splitter.setSizes([max(600, 1440 - files_width), files_width])
         root.addWidget(self.main_splitter, 1)
 
     def _sync_controls_from_config(self) -> None:
@@ -528,6 +548,7 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool, message: str) -> None:
         self.start_button.setEnabled(not busy)
         self.list_button.setEnabled(not busy)
+        self.stop_button.setEnabled(False)
         self.status_label.setText(message)
         if not busy:
             self.progress_bar.setRange(0, 100)
@@ -660,11 +681,19 @@ class MainWindow(QMainWindow):
         worker.track_done.connect(self._on_track_done)
         worker.track_failed.connect(self._on_track_download_failed)
         worker.download_finished.connect(self._on_download_finished)
+        worker.cancelled.connect(self._on_download_cancelled)
         worker.failed.connect(self._on_worker_failed)
         worker.finished.connect(lambda: self._worker_finished(worker))
         self._workers.append(worker)
         self._active_worker = worker
+        self._download_total = len(ordered)
+        self._download_completed = 0
+        self._processed_track_ids = set()
+        self.overall_progress_bar.setRange(0, max(self._download_total, 1))
+        self.overall_progress_bar.setValue(0)
+        self.overall_label.setText(f"Треки: 0 / {self._download_total}")
         self._set_busy(True, f"Скачиваем треков: {len(ordered)}")
+        self.stop_button.setEnabled(True)
         worker.start()
 
     def _on_progress(self, progress: DownloadProgress) -> None:
@@ -676,10 +705,12 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"[{progress.index:02d}] {progress.message}")
 
     def _on_track_done(self, track: TrackItem) -> None:
+        self._mark_download_progress(track.id)
         self._log(f"Сохранено: {track.display_name}")
         self.track_ready.emit(track)
 
     def _on_track_download_failed(self, track: TrackItem, message: str) -> None:
+        self._mark_download_progress(track.id)
         text = str(message or "").strip() or "неизвестная ошибка"
         self.status_label.setText(f"Ошибка: {track.display_name}")
         self._log(f"Не удалось скачать {track.display_name}: {text}")
@@ -690,9 +721,43 @@ class MainWindow(QMainWindow):
                 "используйте актуальный yt-dlp или перезапустите приложение."
             )
 
+    def _mark_download_progress(self, track_id: str) -> None:
+        """Учитывает трек в общем прогрессе ровно один раз."""
+        if not track_id or track_id in self._processed_track_ids:
+            return
+        self._processed_track_ids.add(track_id)
+        self._download_completed += 1
+        total = max(self._download_total, self._download_completed)
+        self.overall_progress_bar.setRange(0, total)
+        self.overall_progress_bar.setValue(self._download_completed)
+        self.overall_label.setText(f"Треки: {self._download_completed} / {total}")
+
+    def _stop_download(self) -> None:
+        worker = self._active_worker
+        if worker is None or not hasattr(worker, "cancel"):
+            return
+        self.stop_button.setEnabled(False)
+        self.status_label.setText("Останавливаем скачивание...")
+        self._log("Запрошена остановка скачивания.")
+        worker.cancel()  # type: ignore[attr-defined]
+
+    def _on_download_cancelled(self) -> None:
+        self._set_busy(False, "Скачивание остановлено")
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self._log(
+            "Скачивание остановлено: "
+            f"{self._download_completed} из {self._download_total} треков"
+        )
+        self._scan_output_dir()
+
     def _on_download_finished(self, done: int, total: int) -> None:
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
+        processed = max(self._download_completed, done)
+        self.overall_progress_bar.setRange(0, max(self._download_total, processed, 1))
+        self.overall_progress_bar.setValue(processed)
+        self.overall_label.setText(f"Треки: {processed} / {self._download_total}")
         self._set_busy(False, f"Готово: {done} / {total}")
         self._log(f"Завершено: {done} из {total} треков")
         self._scan_output_dir()

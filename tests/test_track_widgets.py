@@ -7,12 +7,21 @@ from pathlib import Path
 
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
-from PySide6.QtGui import QDropEvent  # noqa: E402
+from PySide6.QtGui import QDropEvent, QFontMetrics  # noqa: E402
 from PySide6.QtMultimedia import QMediaPlayer  # noqa: E402
 
 from core.models import AppConfig, FolderGroup, TrackItem  # noqa: E402
 from ui.widgets.folder_header import FolderHeader  # noqa: E402
-from ui.widgets.track_card import TRACK_MIME, TrackCard  # noqa: E402
+from ui.widgets.track_card import (  # noqa: E402
+    MAX_CARD_WIDTH,
+    MAX_FILE_DISPLAY_CHARS,
+    MAX_TAG_DISPLAY_CHARS,
+    TRACK_MIME,
+    TrackCard,
+    elide_to_width,
+    saved_files_min_width,
+    shorten_text,
+)
 from ui.widgets.track_panel import TrackPanel  # noqa: E402
 
 
@@ -163,3 +172,79 @@ def test_stop_playback_recreates_player_and_releases_file(
     assert panel.player.source() == QUrl()
     source_mp3.unlink()
     assert not source_mp3.exists()
+
+
+def test_shorten_text_limits_length_with_ellipsis() -> None:
+    assert shorten_text("Короткий текст", 80) == "Короткий текст"
+    assert shorten_text("abcdefghij", 5) == "ab..."
+    shortened = shorten_text("x" * 200, 80)
+    assert len(shortened) == 80
+    assert shortened.endswith("...")
+
+
+def test_track_card_limits_displayed_file_and_tags(qapp) -> None:
+    track = make_track(1)
+    long_file = "F" * 120 + ".mp3"
+    track.file_path = Path("/tmp") / long_file
+    track.artist = "A" * 100
+    track.title = "T" * 100
+
+    card = TrackCard(track, QMediaPlayer())
+    card.show()
+    qapp.processEvents()
+
+    assert len(card.file_label.text()) <= MAX_FILE_DISPLAY_CHARS
+    assert card.file_label.text().endswith("...")
+    assert card.file_label.toolTip() == long_file
+    assert len(card.artist_label.text()) <= MAX_TAG_DISPLAY_CHARS
+    assert card.artist_label.text().endswith("...")
+    assert card.artist_label.toolTip() == track.artist
+    assert len(card.song_label.text()) <= MAX_TAG_DISPLAY_CHARS
+    assert card.song_label.toolTip() == track.title
+    assert card.artist_label.isVisible()
+    assert not card.artist_edit.isVisible()
+
+    card.file_edit_btn.click()
+    qapp.processEvents()
+    assert card.file_edit.text() == long_file
+    assert card.file_edit.cursorPosition() == len(long_file)
+
+    card.tags_edit_btn.click()
+    qapp.processEvents()
+    assert card.artist_edit.isVisible()
+    assert card.artist_edit.text() == track.artist
+    assert card.artist_edit.cursorPosition() == len(track.artist)
+    assert card.song_edit.text() == track.title
+    assert not card.artist_label.isVisible()
+
+
+def test_elide_to_width_keeps_text_with_ellipsis(qapp) -> None:
+    metrics = QFontMetrics(qapp.font())
+    long_text = "Очень длинное название трека " * 5
+    result = elide_to_width(long_text, metrics, 160)
+    assert result.endswith("...")
+    assert metrics.horizontalAdvance(result) <= 160
+    assert elide_to_width("Коротко", metrics, 500) == "Коротко"
+    assert elide_to_width("Текст", metrics, 0) == ""
+
+
+def test_track_card_is_bounded_and_fits_panel_buttons(qapp) -> None:
+    panel = TrackPanel(AppConfig())
+    panel.resize(saved_files_min_width(), 500)
+    panel.show()
+    qapp.processEvents()
+
+    track = make_track(1)
+    track.file_path = Path("/tmp") / ("F" * 120 + ".mp3")
+    panel.rebuild([FolderGroup(name="", path=Path("."), tracks=[track])])
+    qapp.processEvents()
+
+    card = panel.cards[track.id]
+    assert card.width() <= MAX_CARD_WIDTH
+    assert saved_files_min_width() == MAX_CARD_WIDTH + 20
+    assert not panel.scroll.horizontalScrollBar().isVisible()
+    right_edge = card.delete_button.mapTo(
+        card, card.delete_button.rect().bottomRight()
+    ).x()
+    assert right_edge <= card.width()
+    assert card.file_label.text().endswith("...")

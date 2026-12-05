@@ -139,12 +139,17 @@ class FakeDownloadWorker:
         self.track_done = SignalStub()
         self.track_failed = SignalStub()
         self.download_finished = SignalStub()
+        self.cancelled = SignalStub()
         self.failed = SignalStub()
         self.finished = SignalStub()
+        self.cancel_calls = 0
         FakeDownloadWorker.created.append(self)
 
     def start(self) -> None:
         return None
+
+    def cancel(self) -> None:
+        self.cancel_calls += 1
 
 
 def _long_tracks() -> list[TrackItem]:
@@ -591,5 +596,51 @@ def test_playlist_fetch_error_shown_in_track_window_and_log(
         assert not dialog.list_widget.isHidden()
         assert dialog.download_button.isEnabled()
         assert window._tracks == tracks
+    finally:
+        window.close()
+
+
+def test_main_window_stop_button_and_overall_progress(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    monkeypatch.setattr("ui.main_window.DownloadWorker", FakeDownloadWorker)
+    monkeypatch.setattr(MainWindow, "_scan_output_dir", lambda self: None)
+    FakeDownloadWorker.created.clear()
+
+    window = MainWindow(
+        AppConfig(output_dir=tmp_path / "music"),
+        config_path=tmp_path / "config.json",
+    )
+    try:
+        window._on_ollama_status(OllamaStatus(False, []))
+        assert not window.stop_button.isEnabled()
+        tracks = make_tracks()[:2]
+        window._start_download(tracks)
+        worker = FakeDownloadWorker.created[-1]
+
+        assert window.stop_button.isEnabled()
+        assert window.overall_progress_bar.maximum() == 2
+        assert window.overall_progress_bar.value() == 0
+        assert window.overall_label.text() == "Треки: 0 / 2"
+
+        window._on_track_done(tracks[0])
+        window._on_track_done(tracks[0])  # повторно не учитывается
+        assert window.overall_progress_bar.value() == 1
+        assert window.overall_label.text() == "Треки: 1 / 2"
+
+        window._on_track_download_failed(tracks[1], "boom")
+        assert window.overall_progress_bar.value() == 2
+        assert window.overall_label.text() == "Треки: 2 / 2"
+
+        window._stop_download()
+        assert worker.cancel_calls == 1
+        assert not window.stop_button.isEnabled()
+
+        window._on_download_cancelled()
+        assert "остановлено" in window.status_label.text().lower()
+        assert not window.stop_button.isEnabled()
     finally:
         window.close()
