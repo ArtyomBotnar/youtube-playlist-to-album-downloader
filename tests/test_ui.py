@@ -560,3 +560,35 @@ def test_main_window_schedules_refresh_when_activated(
         assert window._refresh_timer.isActive()
     finally:
         window.close()
+
+
+def test_playlist_fetch_error_shown_in_track_window_and_log(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ui.workers.detect_ollama", lambda *args, **kwargs: OllamaStatus(False, [])
+    )
+    monkeypatch.setattr("ui.main_window.FolderScanWorker", SyncScanWorker)
+    window = MainWindow(AppConfig(output_dir=tmp_path), config_path=tmp_path / "config.json")
+    try:
+        reason = "[youtube:tab] PLtest: YouTube said: The playlist does not exist."
+        window._on_playlist_failed(reason)
+
+        dialog = window._selection_dialog
+        assert dialog is not None
+        assert not dialog.error_label.isHidden()
+        assert dialog.list_widget.isHidden()
+        assert reason in dialog.error_label.text()
+        assert not dialog.download_button.isEnabled()
+        assert reason in window.log_view.toPlainText()
+        assert window._tracks == []
+
+        tracks = make_tracks()
+        window._on_tracks_ready(tracks)
+        assert dialog is window._selection_dialog
+        assert dialog.error_label.isHidden()
+        assert not dialog.list_widget.isHidden()
+        assert dialog.download_button.isEnabled()
+        assert window._tracks == tracks
+    finally:
+        window.close()

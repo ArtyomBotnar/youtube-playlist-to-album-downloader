@@ -31,6 +31,12 @@ class PlaylistSelectionDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.setSelectionMode(QListWidget.ExtendedSelection)
 
+        self.error_label = QLabel()
+        self.error_label.setWordWrap(True)
+        self.error_label.setAlignment(Qt.AlignCenter)
+        self.error_label.setStyleSheet("color: #b00020; padding: 16px;")
+        self.error_label.hide()
+
         self.check_button = QPushButton("Check")
         self.uncheck_button = QPushButton("Uncheck")
         self.invert_button = QPushButton("Invert checks")
@@ -54,6 +60,7 @@ class PlaylistSelectionDialog(QDialog):
         self.summary_label = QLabel()
         layout = QVBoxLayout(self)
         layout.addWidget(self.summary_label)
+        layout.addWidget(self.error_label)
         layout.addLayout(controls)
         layout.addWidget(self.list_widget)
         layout.addLayout(actions)
@@ -65,6 +72,35 @@ class PlaylistSelectionDialog(QDialog):
         self.download_button.clicked.connect(self._accept_download)
         self.cancel_button.clicked.connect(self.reject)
 
+        self._populate()
+
+    def _toggle_actions(self, enabled: bool) -> None:
+        for button in (
+            self.check_button,
+            self.uncheck_button,
+            self.invert_button,
+            self.download_button,
+        ):
+            button.setEnabled(enabled)
+
+    def set_error(self, message: str) -> None:
+        """Показывает причину, по которой список треков не получен."""
+        self.tracks = []
+        self.list_widget.blockSignals(True)
+        self.list_widget.clear()
+        self.list_widget.blockSignals(False)
+        self.list_widget.hide()
+        self.summary_label.clear()
+        self.error_label.setText(message)
+        self.error_label.show()
+        self._toggle_actions(False)
+
+    def set_tracks(self, tracks: list[TrackItem]) -> None:
+        """Заменяет содержимое после успешного получения списка."""
+        self.tracks = tracks
+        self.error_label.hide()
+        self.list_widget.show()
+        self._toggle_actions(True)
         self._populate()
 
     def _populate(self) -> None:

@@ -5,9 +5,12 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import pytest
+
 from core.downloader import (
     DownloadCancelled,
     DownloadProgress,
+    PlaylistFetchError,
     YtDlpDownloader,
     normalize_playlist_url,
     resolve_ffmpeg_path,
@@ -159,3 +162,69 @@ def test_resolve_ffmpeg_path_explicit(tmp_path: Path) -> None:
     binary.write_bytes(b"x")
     assert resolve_ffmpeg_path(binary) == str(binary)
     assert resolve_ffmpeg_path(tmp_path / "missing") is None
+
+
+class _PlaylistFailingYdl:
+    def __init__(self, options, *, error=None, entries=None) -> None:
+        self.options = options
+        self._error = error
+        self._entries = entries
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> bool:
+        return False
+
+    def extract_info(self, url: str, download: bool = False):
+        if self._error is not None:
+            raise self._error
+        if self._entries is None:
+            self.options["logger"].error(
+                "ERROR: [youtube:tab] PLtest: YouTube said: The playlist does not exist."
+            )
+            return None
+        return {"entries": self._entries}
+
+
+def test_fetch_playlist_reports_ytdlp_error_for_missing_playlist() -> None:
+    def factory(options):
+        return _PlaylistFailingYdl(options)
+
+    downloader = YtDlpDownloader(ydl_factory=factory)
+    with pytest.raises(PlaylistFetchError) as excinfo:
+        downloader.fetch_playlist("https://www.youtube.com/playlist?list=PLtest")
+
+    message = str(excinfo.value)
+    assert "The playlist does not exist" in message
+    assert not message.startswith("ERROR:")
+
+
+def test_fetch_playlist_reports_raised_error_without_ansi() -> None:
+    error = RuntimeError(
+        "\x1b[0;31mERROR:\x1b[0m [youtube:tab] PLtest: "
+        "YouTube said: The playlist does not exist."
+    )
+
+    def factory(options):
+        return _PlaylistFailingYdl(options, error=error)
+
+    downloader = YtDlpDownloader(ydl_factory=factory)
+    with pytest.raises(PlaylistFetchError) as excinfo:
+        downloader.fetch_playlist("https://www.youtube.com/playlist?list=PLtest")
+
+    message = str(excinfo.value)
+    assert "The playlist does not exist" in message
+    assert "\x1b" not in message
+    assert not message.startswith("ERROR:")
+
+
+def test_fetch_playlist_reports_fallback_for_empty_result() -> None:
+    def factory(options):
+        return _PlaylistFailingYdl(options, entries=[])
+
+    downloader = YtDlpDownloader(ydl_factory=factory)
+    with pytest.raises(PlaylistFetchError) as excinfo:
+        downloader.fetch_playlist("https://www.youtube.com/playlist?list=PLtest")
+
+    assert "Не удалось получить список треков" in str(excinfo.value)

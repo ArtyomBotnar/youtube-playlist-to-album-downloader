@@ -8,7 +8,7 @@ import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Sequence
 from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import yt_dlp
@@ -26,6 +26,44 @@ class DownloadCancelled(DownloadError):
 
 class FFmpegNotFoundError(DownloadError):
     """Не найден исполняемый файл FFmpeg."""
+
+
+class PlaylistFetchError(DownloadError):
+    """Не удалось получить список треков из плейлиста."""
+
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+PLAYLIST_FETCH_FALLBACK = (
+    "Не удалось получить список треков. Проверьте ссылку, доступ к плейлисту "
+    "и подключение к интернету."
+)
+
+
+def clean_ytdlp_error(message: object) -> str:
+    """Убирает ANSI-коды и служебный префикс ``ERROR:`` из сообщения yt-dlp."""
+    text = ANSI_ESCAPE_RE.sub("", str(message or "")).strip()
+    if text.upper().startswith("ERROR:"):
+        text = text[len("ERROR:") :].strip()
+    return text
+
+
+class _YtDlpErrorLogger:
+    """Перехватывает сообщения yt-dlp, чтобы показать причину сбоя пользователю."""
+
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+
+    def debug(self, message: object) -> None:
+        return None
+
+    def info(self, message: object) -> None:
+        return None
+
+    def warning(self, message: object) -> None:
+        return None
+
+    def error(self, message: object) -> None:
+        self.errors.append(clean_ytdlp_error(message))
 
 
 YOUTUBE_HOSTS = {
@@ -157,18 +195,40 @@ class YtDlpDownloader:
         return options
 
     def fetch_playlist(self, url: str) -> list[TrackItem]:
-        """Быстрый парсинг списка видео без скачивания аудио."""
+        """Быстрый парсинг списка видео без скачивания аудио.
+
+        Если плейлист недоступен, поднимает :class:`PlaylistFetchError` с
+        причиной, которую сообщил yt-dlp (например, «плейлист не существует»).
+        """
+        logger = _YtDlpErrorLogger()
         options = self._make_options(
             {
                 "extract_flat": True,
                 "skip_download": True,
                 "ignoreerrors": True,
+                "logger": logger,
             }
         )
-        with self._ydl_factory(options) as ydl:
-            info = ydl.extract_info(normalize_playlist_url(url), download=False) or {}
+        try:
+            with self._ydl_factory(options) as ydl:
+                info = ydl.extract_info(normalize_playlist_url(url), download=False)
+        except Exception as exc:
+            reason = clean_ytdlp_error(exc)
+            if not reason:
+                reason = next(
+                    (item for item in reversed(logger.errors) if item),
+                    PLAYLIST_FETCH_FALLBACK,
+                )
+            raise PlaylistFetchError(reason) from exc
 
-        entries: Iterable[dict[str, Any] | None] = info.get("entries") or []
+        info = info or {}
+        entries: list[dict[str, Any] | None] = list(info.get("entries") or [])
+        if not entries:
+            reason = next(
+                (item for item in reversed(logger.errors) if item),
+                PLAYLIST_FETCH_FALLBACK,
+            )
+            raise PlaylistFetchError(reason)
         tracks: list[TrackItem] = []
         for index, entry in enumerate(entries, start=1):
             if not entry:

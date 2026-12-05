@@ -31,7 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from core import file_manager, secure_cookies
-from core.downloader import DownloadProgress, YtDlpDownloader
+from core.downloader import (
+    PLAYLIST_FETCH_FALLBACK,
+    DownloadProgress,
+    YtDlpDownloader,
+)
 from core.metadata import (
     MetadataEnricher,
     OllamaStatus,
@@ -537,7 +541,7 @@ class MainWindow(QMainWindow):
         self._set_busy(True, "Получаем список треков...")
         worker = PlaylistFetchWorker(url, self._make_downloader())
         worker.tracks_ready.connect(self._on_tracks_ready)
-        worker.failed.connect(self._on_worker_failed)
+        worker.failed.connect(self._on_playlist_failed)
         worker.finished.connect(lambda: self._worker_finished(worker))
         self._workers.append(worker)
         self._active_worker = worker
@@ -553,13 +557,35 @@ class MainWindow(QMainWindow):
 
     def _on_tracks_ready(self, tracks: list[TrackItem]) -> None:
         self._tracks = tracks
-        dialog = PlaylistSelectionDialog(tracks, self)
-        dialog.download_requested.connect(self._start_download)
-        dialog.selection_changed.connect(self._on_selection_changed)
-        self._selection_dialog = dialog
+        dialog = self._selection_dialog
+        if dialog is None:
+            dialog = PlaylistSelectionDialog(tracks, self)
+            dialog.download_requested.connect(self._start_download)
+            dialog.selection_changed.connect(self._on_selection_changed)
+            self._selection_dialog = dialog
+        else:
+            dialog.set_tracks(tracks)
         self._on_selection_changed(dialog.selected_tracks())
         self._set_busy(False, f"Найдено треков: {len(tracks)}")
         self._log(f"Получен список: {len(tracks)} треков")
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _on_playlist_failed(self, message: str) -> None:
+        """Показывает причину сбоя в окне списка треков и в логе."""
+        text = str(message or "").strip() or PLAYLIST_FETCH_FALLBACK
+        self._tracks = []
+        self._on_selection_changed([])
+        self._set_busy(False, "Список треков не получен")
+        self._log(f"Не удалось получить список треков: {text}")
+        dialog = self._selection_dialog
+        if dialog is None:
+            dialog = PlaylistSelectionDialog([], self)
+            dialog.download_requested.connect(self._start_download)
+            dialog.selection_changed.connect(self._on_selection_changed)
+            self._selection_dialog = dialog
+        dialog.set_error(text)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
