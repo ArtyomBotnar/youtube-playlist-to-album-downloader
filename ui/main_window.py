@@ -32,9 +32,9 @@ from PySide6.QtWidgets import (
 
 from core import file_manager, secure_cookies
 from core.downloader import (
-    PLAYLIST_FETCH_FALLBACK,
     DownloadProgress,
     YtDlpDownloader,
+    format_playlist_error,
 )
 from core.metadata import (
     MetadataEnricher,
@@ -574,7 +574,7 @@ class MainWindow(QMainWindow):
 
     def _on_playlist_failed(self, message: str) -> None:
         """Показывает причину сбоя в окне списка треков и в логе."""
-        text = str(message or "").strip() or PLAYLIST_FETCH_FALLBACK
+        text = format_playlist_error(message)
         self._tracks = []
         self._on_selection_changed([])
         self._set_busy(False, "Список треков не получен")

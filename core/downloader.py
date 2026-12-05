@@ -33,9 +33,10 @@ class PlaylistFetchError(DownloadError):
 
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
-PLAYLIST_FETCH_FALLBACK = (
-    "Не удалось получить список треков. Проверьте ссылку, доступ к плейлисту "
-    "и подключение к интернету."
+PLAYLIST_FETCH_FALLBACK = "Не удалось получить список треков."
+PLAYLIST_FETCH_HINT = (
+    "Убедитесь, что плейлист общедоступен или подключены cookies пользователя, "
+    "имеющего доступ к плейлисту."
 )
 
 
@@ -44,6 +45,14 @@ def clean_ytdlp_error(message: object) -> str:
     text = ANSI_ESCAPE_RE.sub("", str(message or "")).strip()
     if text.upper().startswith("ERROR:"):
         text = text[len("ERROR:") :].strip()
+    return text
+
+
+def format_playlist_error(message: object = "") -> str:
+    """Дополняет причину сбоя подсказкой про доступ и cookies."""
+    text = clean_ytdlp_error(message) or PLAYLIST_FETCH_FALLBACK
+    if PLAYLIST_FETCH_HINT not in text:
+        text = f"{text}\n\n{PLAYLIST_FETCH_HINT}"
     return text
 
 
@@ -219,7 +228,7 @@ class YtDlpDownloader:
                     (item for item in reversed(logger.errors) if item),
                     PLAYLIST_FETCH_FALLBACK,
                 )
-            raise PlaylistFetchError(reason) from exc
+            raise PlaylistFetchError(format_playlist_error(reason)) from exc
 
         info = info or {}
         entries: list[dict[str, Any] | None] = list(info.get("entries") or [])
@@ -228,7 +237,7 @@ class YtDlpDownloader:
                 (item for item in reversed(logger.errors) if item),
                 PLAYLIST_FETCH_FALLBACK,
             )
-            raise PlaylistFetchError(reason)
+            raise PlaylistFetchError(format_playlist_error(reason))
         tracks: list[TrackItem] = []
         for index, entry in enumerate(entries, start=1):
             if not entry:

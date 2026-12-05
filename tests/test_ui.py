@@ -579,6 +579,7 @@ def test_playlist_fetch_error_shown_in_track_window_and_log(
         assert not dialog.error_label.isHidden()
         assert dialog.list_widget.isHidden()
         assert reason in dialog.error_label.text()
+        assert "плейлист общедоступен" in dialog.error_label.text()
         assert not dialog.download_button.isEnabled()
         assert reason in window.log_view.toPlainText()
         assert window._tracks == []

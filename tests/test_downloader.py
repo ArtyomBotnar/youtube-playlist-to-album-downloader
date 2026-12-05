@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 
 from core.downloader import (
+    PLAYLIST_FETCH_HINT,
     DownloadCancelled,
     DownloadProgress,
     PlaylistFetchError,
     YtDlpDownloader,
+    format_playlist_error,
     normalize_playlist_url,
     resolve_ffmpeg_path,
 )
@@ -198,6 +200,8 @@ def test_fetch_playlist_reports_ytdlp_error_for_missing_playlist() -> None:
     message = str(excinfo.value)
     assert "The playlist does not exist" in message
     assert not message.startswith("ERROR:")
+    assert "плейлист общедоступен" in message
+    assert "cookies" in message
 
 
 def test_fetch_playlist_reports_raised_error_without_ansi() -> None:
@@ -217,6 +221,7 @@ def test_fetch_playlist_reports_raised_error_without_ansi() -> None:
     assert "The playlist does not exist" in message
     assert "\x1b" not in message
     assert not message.startswith("ERROR:")
+    assert "плейлист общедоступен" in message
 
 
 def test_fetch_playlist_reports_fallback_for_empty_result() -> None:
@@ -228,3 +233,10 @@ def test_fetch_playlist_reports_fallback_for_empty_result() -> None:
         downloader.fetch_playlist("https://www.youtube.com/playlist?list=PLtest")
 
     assert "Не удалось получить список треков" in str(excinfo.value)
+    assert "плейлист общедоступен" in str(excinfo.value)
+
+
+def test_format_playlist_error_does_not_duplicate_hint() -> None:
+    message = format_playlist_error(f"Причина.\n\n{PLAYLIST_FETCH_HINT}")
+    assert message.count(PLAYLIST_FETCH_HINT) == 1
+    assert "Причина." in message
