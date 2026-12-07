@@ -1,22 +1,47 @@
-# --- Личные данные и авторизация (КРИТИЧНО) ---
+# --- Секреты и локальные настройки ---
 cookies.txt
-gemini.txt
+cookies*.txt
 *.cookies
+gemini.txt
 .env
+.env.*
+!.env.example
 config.json
+config.local.json
 config.*.local.json
 tests/private/
 
-# --- Тесты ---
+# --- Кэши, логи и отчёты тестов ---
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.log
 
-# --- Скачанная музыка и временные файлы ---
+# --- Скачанные медиафайлы и результаты ---
 CD_Music/
 *.mp3
 *.m4a
+*.wav
+*.flac
+*.ogg
+*.opus
+*.aac
+*.m4b
+*.mp4
+*.mkv
+*.mov
+*.avi
 *.webm
 *.part
 *.ytdl
+*.m3u8
+*.cue
 temp_*
 
 # --- Python и виртуальные окружения ---
@@ -26,14 +51,23 @@ __pycache__/
 venv/
 .venv/
 env/
+ENV/
+*.egg-info/
+pip-wheel-metadata/
+wheels/
 
-# --- Сборка приложений (PyInstaller / Nuitka) ---
+# --- Сборки (PyInstaller / Nuitka) ---
 build/
 dist/
 *.spec
 
-# --- Системные файлы и IDE ---
+# --- IDE, редакторы и ОС ---
 .vscode/
 .idea/
+.cursor/
+.history/
 .DS_Store
 Thumbs.db
+desktop.ini
+*.swp
+*.swo
