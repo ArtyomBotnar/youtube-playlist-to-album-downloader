@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -77,6 +77,34 @@ SORT_MODES = [SortMode.PLAYLIST, SortMode.ALPHABET, SortMode.SMART_SHUFFLE]
 DISC_PRESETS = [700, 4700, 9400]
 
 
+class _ElidedLabel(QLabel):
+    """Лейбл, который обрезает длинный текст троеточием вместо скролла."""
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self._full_text = ""
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self._full_text = str(text)
+        super().setText(self._elided())
+        self.setToolTip(self._full_text if super().text() != self._full_text else "")
+
+    def text(self) -> str:  # noqa: N802 - Qt API
+        return self._full_text
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001, N802 - Qt API
+        super().resizeEvent(event)
+        super().setText(self._elided())
+        self.setToolTip(self._full_text if super().text() != self._full_text else "")
+
+    def _elided(self) -> str:
+        width = max(self.contentsRect().width(), 0)
+        return self.fontMetrics().elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, width
+        )
+
+
 class MainWindow(QMainWindow):
     output_dir_changed = Signal(str)
     track_ready = Signal(object)
@@ -113,7 +141,7 @@ class MainWindow(QMainWindow):
         self._refresh_timer.timeout.connect(self._refresh_saved_files)
 
         self.setWindowTitle("YouTube Playlist to Album Downloader")
-        self.resize(1440, 860)
+        self.resize(1480, 860)
         self.setMinimumSize(1140, 640)
         self._build_ui()
         self._sync_controls_from_config()
@@ -241,10 +269,14 @@ class MainWindow(QMainWindow):
         self.stop_button = QPushButton("Остановить")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self._stop_download)
-        self.status_label = QLabel("Готов к работе")
+        self.status_label = _ElidedLabel("Готов к работе")
+        self.status_label.setMinimumWidth(120)
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         progress_row.addWidget(self.progress_bar, 1)
         progress_row.addWidget(self.stop_button)
-        progress_row.addWidget(self.status_label)
+        progress_row.addWidget(self.status_label, 1)
         controls_layout.addLayout(progress_row)
 
         overall_row = QHBoxLayout()
@@ -253,6 +285,7 @@ class MainWindow(QMainWindow):
         self.overall_progress_bar.setValue(0)
         self.overall_progress_bar.setTextVisible(False)
         self.overall_label = QLabel("Треки: 0 / 0")
+        self.overall_label.setMinimumWidth(90)
         overall_row.addWidget(QLabel("Общий прогресс:"))
         overall_row.addWidget(self.overall_progress_bar, 1)
         overall_row.addWidget(self.overall_label)
@@ -289,7 +322,7 @@ class MainWindow(QMainWindow):
         self.main_splitter.addWidget(self.files_group)
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([max(600, 1440 - files_width), files_width])
+        self.main_splitter.setSizes([720, files_width])
         root.addWidget(self.main_splitter, 1)
 
     def _sync_controls_from_config(self) -> None:
