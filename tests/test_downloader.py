@@ -36,15 +36,15 @@ def test_fetch_playlist_maps_entries(fake_ydl_factory) -> None:
 
 
 def test_normalize_playlist_url() -> None:
-    playlist = "https://www.youtube.com/playlist?list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+    playlist = "https://www.youtube.com/playlist?list=PLtestPlaylist1234567890"
     watch = (
-        "https://www.youtube.com/watch?v=CFhFyvk0yS8"
-        "&list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1&index=3"
+        "https://www.youtube.com/watch?v=testVideo01"
+        "&list=PLtestPlaylist1234567890&index=3"
     )
     assert normalize_playlist_url(playlist) == playlist
     assert normalize_playlist_url(watch) == playlist
     assert normalize_playlist_url(
-        "https://youtu.be/CFhFyvk0yS8?list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+        "https://youtu.be/testVideo01?list=PLtestPlaylist1234567890"
     ) == playlist
     assert normalize_playlist_url("https://example.com/watch?v=1&list=X") == (
         "https://example.com/watch?v=1&list=X"
@@ -57,11 +57,11 @@ def test_normalize_playlist_url() -> None:
 def test_fetch_playlist_normalizes_watch_url(fake_ydl_factory) -> None:
     downloader = YtDlpDownloader(ydl_factory=fake_ydl_factory)
     downloader.fetch_playlist(
-        "https://www.youtube.com/watch?v=CFhFyvk0yS8"
-        "&list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+        "https://www.youtube.com/watch?v=testVideo01"
+        "&list=PLtestPlaylist1234567890"
     )
     assert fake_ydl_factory.calls[0].requested_url == (
-        "https://www.youtube.com/playlist?list=PLZddtnfUKLN3s185vuNq2UeiHB2JIOaH1"
+        "https://www.youtube.com/playlist?list=PLtestPlaylist1234567890"
     )
 
 
