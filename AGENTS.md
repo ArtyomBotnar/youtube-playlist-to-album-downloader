@@ -96,7 +96,7 @@ Online-тесты (`-m online`) запускать только при нали�
 - `CODE_OF_CONDUCT.md` — кодекс поведения.
 - `SECURITY.md` — политика безопасности.
 - `CHANGELOG.md` — история изменений.
-- `LICENSE` — PolyForm Noncommercial License 1.0.0.
+- `LICENSE` — GNU General Public License v3.0 (GPL-3.0-only).
 
 ## Карта методов/классов (быстрый ориентир)
 
