@@ -2,6 +2,8 @@
 
 Десктопное приложение на Python (PySide6) для скачивания плейлистов YouTube в локальную музыкальную библиотеку: MP3 320 kbps или Audio CD WAV, с тегами, обложками, разбиением на «диски», M3U8/CUE и удобной панелью управления файлами.
 
+<img width="1703" height="892" alt="mainscreen" src="https://github.com/user-attachments/assets/8993204c-964f-45be-975e-bce361f46e10" />
+
 ## Возможности
 
 - **Скачивание плейлиста YouTube** через `yt-dlp` + `FFmpeg`.
